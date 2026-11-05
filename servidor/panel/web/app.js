@@ -91,7 +91,7 @@ async function cargarConfig() {
 }
 
 // ---------- estado compartido ----------
-const datos = { estado: null, salud: null, diag: null, espacio: null };
+const datos = { estado: null, salud: null, diag: null, espacio: null, amenazas: null };
 const ocupados = new Set();          // botones con una accion en curso
 const seleccion = new Set();         // claves de candidatos tildados
 let verTodo = false;
@@ -149,7 +149,8 @@ const MENSAJES = {
   'csv-cambio': 'La lista de candidatos cambió desde que la abriste. Ya se recargó: revisala y volvé a confirmar.',
   'ocupado': 'Ya hay un borrado o una regeneración de la lista en curso.',
   'no-aplica': 'Esa acción no corresponde para esto.',
-  'cuenta': 'Windows no dejó cambiar la cuenta del servicio.'
+  'cuenta': 'Windows no dejó cambiar la cuenta del servicio.',
+  'no-es-amenaza': 'Ese torrent ya no figura como amenaza (puede que ya se haya quitado). Se recargó la lista.'
 };
 async function ejecutar(clave, cuerpo, titulo, { alTerminar, mostrarSalida = false } = {}) {
   ocupados.add(clave);
@@ -371,7 +372,7 @@ function renderServicios() {
 // ---------- descargas ----------
 const ESTADOS_TORRENT = {
   downloading: 'Bajando', forcedDL: 'Bajando (forzado)', metaDL: 'Buscando datos', forcedMetaDL: 'Buscando datos', stalledDL: 'Trabada', queuedDL: 'En cola',
-  pausedDL: 'Pausada', stoppedDL: 'Detenida', checkingDL: 'Verificando', allocating: 'Reservando espacio', moving: 'Moviendo', error: 'Error', missingFiles: 'Faltan archivos'
+  pausedDL: 'Pausada', stoppedDL: 'Detenida', pausedUP: 'Detenida', stoppedUP: 'Detenida', checkingDL: 'Verificando', allocating: 'Reservando espacio', moving: 'Moviendo', error: 'Error', missingFiles: 'Faltan archivos'
 };
 function traducirCola(m) {
   if (/stalled with no connections/i.test(m)) return 'Trabada: nadie la está compartiendo ahora (0 conexiones).';
@@ -787,12 +788,84 @@ async function regenerar() {
   if (ok) ejecutar('reporte', { tipo: 'reporte' }, 'Regenerar la lista de candidatos', { alTerminar: () => cargarEspacio(true) });
 }
 
+// ---------- amenazas: descargas falsas o peligrosas ----------
+const SITUACION = {
+  'en-disco': ['falla', 'Ya en disco'],
+  bloqueado: ['aviso', 'Bloqueado por qBittorrent (0%)'],
+  nombre: ['aviso', 'Nombre sospechoso'],
+  cola: ['aviso', 'La app no lo pudo importar']
+};
+function renderAmenazas() {
+  const a = datos.amenazas;
+  if (!a) return;
+  const cuerpo = [];
+  if (!a.okQbit) cuerpo.push(h('p', { class: 'vacio', text: 'No se pudo leer qBittorrent: no se revisaron los torrents.' }));
+  if (a.torrents.length) {
+    cuerpo.push(h('div', { class: 'lista' }, a.torrents.map(t => {
+      const [nivel, txt] = SITUACION[t.situacion] || ['aviso', t.situacion];
+      const clave = 'amenaza:' + t.hash;
+      const motivos = [];
+      if (t.archivos.length) motivos.push('Trae ' + t.archivos.map(f => `${f.nombre.split(/[\\/]/).pop()} (${bytes(f.tamano)}${f.progreso ? ', ' + nf1.format(f.progreso) + '% bajado' : ''})`).join(', '));
+      if (t.motivoNombre) motivos.push('El nombre dice "SelfExtract" o "password": es un truco habitual de los releases falsos.');
+      if (t.cola) for (const m of t.cola.mensajes) motivos.push(`${APPS[t.cola.app]}: ${m}`);
+      return h('div', { class: 'aviso-item' },
+        h('span', { class: 'punto ' + nivel }),
+        h('div', {},
+          h('div', { class: 'titulo' }, h('span', { class: 'etiqueta', text: t.cola ? APPS[t.cola.app] : (t.categoria || 'qBittorrent') }), ' ',
+            h('span', { class: 'recorte', style: { display: 'inline-block', maxWidth: '100%', verticalAlign: 'bottom' }, text: t.nombre, title: t.nombre })),
+          h('div', { class: 'det' }, h('b', { text: txt }), t.cola ? ` · en la cola de ${APPS[t.cola.app]}` : ' · no está en la cola de ninguna app'),
+          motivos.map(m => h('div', { class: 'det', text: m }))),
+        h('button', { class: 'btn btn-chico btn-peligro', text: ocupados.has(clave) ? 'Quitando…' : 'Quitar y bloquear', disabled: ocupados.has(clave) || null, onclick: () => quitarAmenaza(t) }));
+    })));
+  }
+  if (a.archivos.length) {
+    cuerpo.push(h('div', { class: 'subtitulo', text: `Archivos peligrosos en ${cfg.carpetas.descargas}` }));
+    cuerpo.push(h('div', { class: 'lista' }, a.archivos.map(f => h('div', { class: 'aviso-item' }, h('span', { class: 'punto falla' }),
+      h('div', {}, h('div', { class: 'titulo recorte', text: f.ruta, title: f.ruta }), h('div', { class: 'det', text: `${bytes(f.tamano)} · ${fecha(f.fecha)} · no lo abras; si no pertenece a ninguna descarga de arriba, borralo a mano` })), h('span')))));
+  }
+  if (a.defender.length) {
+    cuerpo.push(h('div', { class: 'subtitulo', text: 'Detectado por Windows Defender (últimos 30 días)' }));
+    cuerpo.push(h('div', { class: 'lista' }, a.defender.map(d => h('div', { class: 'aviso-item' }, h('span', { class: 'punto falla' }),
+      h('div', {}, h('div', { class: 'titulo', text: d.amenaza || 'Amenaza' }), h('div', { class: 'det', text: `${d.ruta} · ${fecha(d.fecha)}${d.accion === 'True' ? ' · Defender ya actuó' : ''}` })), h('span')))));
+  }
+  if (!cuerpo.length) cuerpo.push(h('div', { class: 'todo-ok' }, h('span', { class: 'punto ok' }), 'No hay descargas sospechosas ni archivos peligrosos.'));
+  cuerpo.push(h('p', { class: 'tenue chico', style: { marginTop: '10px' }, text: `Se revisan los archivos de cada torrent de Radarr y Sonarr (${a.extensiones.map(x => '.' + x).join(' ')}), la carpeta ${cfg.carpetas.descargas} y lo que detectó Windows Defender dentro de la carpeta del servidor.` }));
+  poner($('#amenazas'), cuerpo);
+  $('#amenazas-nota').textContent = `Descargas falsas o con archivos peligrosos · revisado ${hace(a.generado)}`;
+}
+async function quitarAmenaza(t) {
+  const app = t.cola ? APPS[t.cola.app] : null;
+  const ok = await confirmar({
+    titulo: 'Quitar y bloquear', boton: 'Quitar y bloquear', peligro: true,
+    cuerpo: h('div', {},
+      h('p', { class: 'recorte', text: t.nombre, title: t.nombre }),
+      app
+        ? h('p', { text: `${app} lo saca de la cola, lo agrega a su lista de bloqueo (no lo vuelve a bajar), borra el torrent y sus archivos de qBittorrent, y busca otra versión.` })
+        : h('p', { text: 'No está en la cola de ninguna app: se borra el torrent de qBittorrent junto con sus archivos. No queda en ninguna lista de bloqueo.' }),
+      t.situacion === 'en-disco' ? h('p', { class: 'cuenta-mal', text: 'Parte del archivo peligroso ya está en disco. No lo abras; después de quitarlo, conviene pasar un análisis de Windows Defender.' }) : null)
+  });
+  if (!ok) return;
+  const clave = 'amenaza:' + t.hash;
+  ocupados.add(clave); renderAmenazas();
+  try {
+    const r = await accion({ tipo: 'amenaza-quitar', hash: t.hash });
+    if (r.ok) toast('ok', 'Quitado', r.modo === 'cola' ? `${APPS[r.app]} lo bloqueó y va a buscar otra versión.` : 'Se borró de qBittorrent con sus archivos.');
+    else toast('error', 'No se quitó', MENSAJES[r.codigo] || r.mensaje || '');
+  } catch (e) { toast('error', 'No se quitó', e.message); }
+  ocupados.delete(clave);
+  cargarAmenazas(true); cargarEstado(); cargarSalud(true);
+}
+
 // ---------- resumen general ----------
 function renderResumen() {
-  const e = datos.estado, s = datos.salud, dg = datos.diag;
+  const e = datos.estado, s = datos.salud, dg = datos.diag, am = datos.amenazas;
   if (!e) return;
   let fallas = e.servicios.filter(x => estadoServicio(x)[0] === 'falla' || !x.cuentaOk).length;
   let avisos = 0;
+  if (am) {
+    fallas += am.torrents.filter(t => t.situacion === 'en-disco').length + am.archivos.length + am.defender.length;
+    avisos += am.torrents.filter(t => t.situacion !== 'en-disco').length;
+  }
   if (s) { avisos += s.items.filter(i => i.nivel === 'warning' || i.nivel === 'error').length + s.cola.length + s.caidas.length; }
   if (dg) { fallas += dg.chequeos.filter(c => c.estado === 'falla' || c.estado === 'error').length; avisos += dg.chequeos.filter(c => c.estado === 'aviso').length; }
   const p = $('#resumen');
@@ -816,6 +889,10 @@ async function cargarDiag(forzar) {
   try { datos.diag = await api('/api/diagnostico' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#diag'), h('p', { class: 'vacio', text: 'No se pudo revisar: ' + e.message })); return; }
   renderDiag(); renderResumen();
 }
+async function cargarAmenazas(forzar) {
+  try { datos.amenazas = await api('/api/amenazas' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#amenazas'), h('p', { class: 'vacio', text: 'No se pudo revisar: ' + e.message })); return; }
+  renderAmenazas(); renderResumen();
+}
 async function cargarEspacio(forzar) {
   try { datos.espacio = await api('/api/espacio' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#espacio'), h('p', { class: 'vacio', text: 'No se pudo leer: ' + e.message })); return; }
   renderEspacio();
@@ -825,14 +902,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#btn-actualizar').addEventListener('click', async () => { await cargarEstado(); cargarSalud(true); cargarEspacio(); });
   $('#btn-salud').addEventListener('click', () => cargarSalud(true));
   $('#btn-diag').addEventListener('click', () => cargarDiag(true));
+  $('#btn-amenazas').addEventListener('click', () => cargarAmenazas(true));
   $('#btn-reporte').addEventListener('click', regenerar);
   await cargarConfig();
   await cargarEstado();
   await cargarSalud();
+  await cargarAmenazas();
   await cargarEspacio();
   await cargarDiag();
   setInterval(() => { if (!document.hidden && !caido) cargarEstado(); }, 10000);
-  setInterval(() => { if (!document.hidden && !caido) cargarSalud(); }, 60000);
+  setInterval(() => { if (!document.hidden && !caido) { cargarSalud(); cargarAmenazas(); } }, 60000);
   setInterval(() => { if (!document.hidden && !caido && datos.diag) renderDiag(); }, 60000);
   // Con la ventana minimizada no se refresca, pero se avisa que sigue abierta para que el servidor no se apague
   setInterval(() => { if (document.hidden && !caido) fetch('/ping', { cache: 'no-store' }).catch(panelCaido); }, 30000);

@@ -714,6 +714,114 @@ function Get-Espacio([bool]$forzar) {
   }
 }
 
+# ===================== Amenazas: descargas falsas o peligrosas =====================
+# Releases falsos traen un ejecutable o un comprimido en vez del video (paso con .zip, .scr y .exe).
+# qBittorrent los frena con excluded_file_names (quedan al 0% con prioridad 0); aca se listan para
+# sacarlos de la cola y bloquearlos, asi la app busca otra version.
+$ExtPeligrosas = @('exe', 'scr', 'lnk', 'bat', 'cmd', 'com', 'pif', 'vbs', 'js', 'msi', 'zip', 'zipx', 'rar', '7z', 'iso', 'ps1', 'hta', 'jar')
+$PatronNombrePeligroso = 'Self[ ._-]?Extract|\bpassw(or)?d(ed)?\b'
+$PatronColaPeligrosa = 'unsupported extension|No files found are eligible|potentially dangerous|executable'
+
+function Test-ExtPeligrosa([string]$nombre) { $ExtPeligrosas -contains ([IO.Path]::GetExtension($nombre).TrimStart('.').ToLower()) }
+
+# downloadId (minusculas) -> item de la cola de Radarr o Sonarr
+function Get-ColaPorDescarga {
+  $cola = @{}
+  foreach ($app in 'radarr', 'sonarr') {
+    try {
+      foreach ($r in @((Api $app 'queue?pageSize=500' 'GET' $null 10).records)) {
+        if (-not $r.downloadId) { continue }
+        $cola[$r.downloadId.ToLower()] = [ordered]@{
+          app = $app; id = [int]$r.id; titulo = $r.title; estado = $r.trackedDownloadState
+          mensajes = @(@($r.statusMessages | ForEach-Object { $_.messages } | ForEach-Object { $_ }) + @($r.errorMessage) | Where-Object { $_ } | Select-Object -Unique)
+        }
+      }
+    } catch {}
+  }
+  $cola
+}
+
+function Get-Amenazas {
+  $cola = Get-ColaPorDescarga
+  $torrents = New-Object System.Collections.Generic.List[object]
+  $vistos = @{}
+  $okQbit = $true
+  try { $tor = @(Api qbit 'torrents/info' 'GET' $null 10) } catch { $tor = @(); $okQbit = $false }
+
+  # 1) Torrents de radarr y sonarr con archivos peligrosos o nombre sospechoso
+  foreach ($t in $tor | Where-Object { $_.category -in 'radarr', 'sonarr' }) {
+    $malos = @()
+    try { $malos = @(Api qbit "torrents/files?hash=$($t.hash)" 'GET' $null 10 | Where-Object { Test-ExtPeligrosa $_.name }) } catch {}
+    $nombre = $t.name -match $PatronNombrePeligroso
+    if (-not $malos.Count -and -not $nombre) { continue }
+    $enDisco = @($malos | Where-Object { $_.progress -gt 0 })
+    $q = $cola[$t.hash.ToLower()]
+    $torrents.Add([ordered]@{
+      hash = $t.hash; nombre = $t.name; categoria = $t.category; estadoTorrent = $t.state; progreso = [math]::Round($t.progress * 100, 1)
+      # en-disco: algo ya se bajo; bloqueado: qBittorrent lo excluyo y no bajo nada; nombre: solo el nombre es sospechoso
+      situacion = $(if ($enDisco.Count -or ($nombre -and $t.progress -gt 0)) { 'en-disco' } elseif ($malos.Count) { 'bloqueado' } else { 'nombre' })
+      archivos = @($malos | Select-Object -First 5 | ForEach-Object { [ordered]@{ nombre = $_.name; tamano = $_.size; progreso = [math]::Round($_.progress * 100, 1); prioridad = $_.priority } })
+      motivoNombre = [bool]$nombre
+      cola = $q
+    })
+    $vistos[$t.hash.ToLower()] = $true
+  }
+
+  # 2) Items de la cola que la app no pudo importar por archivos raros (y que no salieron arriba)
+  foreach ($k in $cola.Keys) {
+    $q = $cola[$k]
+    if ($vistos.ContainsKey($k) -or $q.estado -notin 'importPending', 'importBlocked') { continue }
+    if (-not ($q.mensajes -match $PatronColaPeligrosa)) { continue }
+    $t = $tor | Where-Object { $_.hash -eq $k } | Select-Object -First 1
+    $torrents.Add([ordered]@{
+      hash = $k; nombre = $(if ($t) { $t.name } else { $q.titulo }); categoria = $(if ($t) { $t.category } else { $q.app }); estadoTorrent = $(if ($t) { $t.state } else { '' })
+      progreso = $(if ($t) { [math]::Round($t.progress * 100, 1) } else { $null }); situacion = 'cola'; archivos = @(); motivoNombre = $false; cola = $q
+    })
+  }
+
+  # 3) Archivos peligrosos que ya estan en Descargas (Get-ChildItem -Include no filtra bien en 5.1: se filtra por Extension)
+  $archivos = @(Get-ChildItem -LiteralPath $cfg.RutaDescargas -Recurse -File -Force -ErrorAction SilentlyContinue |
+      Where-Object { Test-ExtPeligrosa $_.Name } | Select-Object -First 50 | ForEach-Object {
+        [ordered]@{ ruta = $_.FullName; tamano = $_.Length; fecha = $_.LastWriteTime.ToString('s') } })
+
+  # 4) Lo que Windows Defender detecto adentro de la carpeta del servidor (ultimos 30 dias)
+  $defender = @()
+  try {
+    $nombres = @{}
+    Get-MpThreat -ErrorAction Stop | ForEach-Object { $nombres[[string]$_.ThreatID] = $_.ThreatName }
+    $raizMin = $Raiz.ToLower().TrimEnd('\') + '\'
+    $defender = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddDays(-30) } | ForEach-Object {
+        $d = $_
+        foreach ($r in @($d.Resources)) {
+          $ruta = ($r -replace '^[a-z]+:_', '')
+          if ($ruta.ToLower().StartsWith($raizMin)) {
+            [ordered]@{ ruta = $ruta; amenaza = $nombres[[string]$d.ThreatID]; fecha = $d.InitialDetectionTime.ToString('s'); accion = [string]$d.ActionSuccess }
+          }
+        }
+      })
+  } catch {}
+
+  [ordered]@{ generado = (Get-Date).ToString('s'); okQbit = $okQbit; torrents = $torrents; archivos = $archivos; defender = $defender; extensiones = $ExtPeligrosas }
+}
+
+# Quitar y bloquear: solo torrents que Get-Amenazas marca en este momento (no cualquier hash que llegue)
+function Remove-Amenaza([string]$hash) {
+  $hash = $hash.ToLower()
+  if ($hash -notmatch '^[0-9a-f]{40}$') { throw 'Hash invalido' }
+  $am = Get-Amenazas
+  $it = $am.torrents | Where-Object { $_.hash.ToLower() -eq $hash } | Select-Object -First 1
+  if (-not $it) { return [ordered]@{ ok = $false; codigo = 'no-es-amenaza' } }
+  if ($it.cola) {
+    # La app lo saca de la cola, lo agrega a la lista de bloqueo, borra el torrent con sus archivos y busca otra version
+    $null = Api $it.cola.app "queue/$($it.cola.id)?removeFromClient=true&blocklist=true&skipRedownload=false" 'DELETE' $null 30
+    Log "Amenaza quitada y bloqueada en $($it.cola.app): $($it.nombre)"
+    return [ordered]@{ ok = $true; modo = 'cola'; app = $it.cola.app; nombre = $it.nombre }
+  }
+  $null = Invoke-RestMethod -Uri (Get-Local $P.qBittorrent '/api/v2/torrents/delete') -Method Post -Body @{ hashes = $hash; deleteFiles = 'true' } -TimeoutSec 15 -UseBasicParsing
+  Log "Amenaza borrada de qBittorrent: $($it.nombre)"
+  [ordered]@{ ok = $true; modo = 'qbit'; nombre = $it.nombre }
+}
+
 # ===================== Datos de la instalacion para la interfaz (sin secretos) =====================
 function Get-ConfigPublica {
   [ordered]@{
@@ -844,6 +952,11 @@ function Invoke-Accion($a) {
       Start-Process -FilePath $DockerDesktop
       return [ordered]@{ ok = $true }
     }
+    'amenaza-quitar' {
+      $r = Remove-Amenaza ([string]$a.hash)
+      $Cache.Remove('amenazas')
+      return $r
+    }
     'indexador' {
       if ([string]$a.app -notin 'prowlarr', 'radarr', 'sonarr') { throw 'App desconocida' }
       return Test-Indexador ([string]$a.app) ([int]$a.id)
@@ -952,6 +1065,7 @@ function Invoke-Pedido($ctx) {
       '/api/config'      { return Send-Respuesta $ctx 200 (Get-ConfigPublica) }
       '/api/estado'      { return Send-Respuesta $ctx 200 (Get-Estado) }
       '/api/salud'       { return Send-Respuesta $ctx 200 (Get-Cacheado 'salud' 60 { Get-Salud } $forzar) }
+      '/api/amenazas'    { return Send-Respuesta $ctx 200 (Get-Cacheado 'amenazas' 60 { Get-Amenazas } $forzar) }
       '/api/diagnostico' { return Send-Respuesta $ctx 200 (Get-Cacheado 'diag' 300 { Get-Diagnostico } $forzar) }
       '/api/espacio'     { return Send-Respuesta $ctx 200 (Get-Espacio $forzar) }
       '/api/trabajo'     { return Send-Respuesta $ctx 200 (Get-Trabajo ([int]$req.QueryString['id'])) }
@@ -967,7 +1081,7 @@ function Invoke-Pedido($ctx) {
     Log "Accion: $($a.tipo) $($a.op) $($a.objetivo)$($a.app) $($a.id)"
     $r = Invoke-Accion $a
     # Lo que cambio se vuelve a medir en el proximo pedido
-    $Cache.Remove('diag'); $Cache.Remove('salud')
+    $Cache.Remove('diag'); $Cache.Remove('salud'); $Cache.Remove('amenazas')
     return Send-Respuesta $ctx 200 $r
   }
   Send-Respuesta $ctx 404 'No existe' 'text/plain; charset=utf-8'
