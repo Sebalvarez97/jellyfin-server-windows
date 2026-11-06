@@ -836,6 +836,12 @@ function renderAmenazas() {
     cuerpo.push(h('div', { class: 'lista' }, a.defender.map(d => h('div', { class: 'aviso-item' }, h('span', { class: 'punto falla' }),
       h('div', {}, h('div', { class: 'titulo', text: d.amenaza || 'Amenaza' }), h('div', { class: 'det', text: `${d.ruta} · ${fecha(d.fecha)}${d.accion === 'True' ? ' · Defender ya actuó' : ''}` })), h('span')))));
   }
+  const ingC = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos ? arr(datos.ingesta.datos.cuarentena) : [];
+  if (ingC.length) {
+    cuerpo.push(h('div', { class: 'subtitulo', text: 'En la cuarentena de la ingesta (carpeta input)' }));
+    cuerpo.push(h('div', { class: 'lista' }, ingC.slice(0, 10).map(c => itemIngesta('falla', c.nombre,
+      [c.motivo, 'ya neutralizado: renombrado a .bloqueado y sin permiso de ejecución', c.ruta].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : ''))));
+  }
   if (!cuerpo.length) cuerpo.push(h('div', { class: 'todo-ok' }, h('span', { class: 'punto ok' }), 'No hay descargas sospechosas ni archivos peligrosos.'));
   cuerpo.push(h('p', { class: 'tenue chico', style: { marginTop: '10px' }, text: `Se revisan los archivos de cada torrent de Radarr y Sonarr (${a.extensiones.map(x => '.' + x).join(' ')}), la carpeta ${cfg.carpetas.descargas} y lo que detectó Windows Defender dentro de la carpeta del servidor.` }));
   poner($('#amenazas'), cuerpo);
@@ -916,24 +922,25 @@ function renderIngesta() {
   const d = g.datos, sv = d.servicio || {}, tot = d.totales || {};
   const cuar = arr(d.cuarentena), rev = arr(d.revisar), pend = arr(d.pendientes), ult = arr(d.ultimas);
   const generado = d.generado || g.modificado;
+  const barrido = d.ultimoBarrido || generado;
   // Si no reescribe el estado en 3 barridos (minimo 10 min), el servicio probablemente esta detenido
   const limite = Math.max(600, 3 * (Number(sv.barridoSegundos) || 120)) * 1000;
-  const viejo = generado && (Date.now() - new Date(generado).getTime()) > limite;
+  const viejo = barrido && (Date.now() - new Date(barrido).getTime()) > limite;
   const [niv, txt] = d.ok === false ? ['falla', 'Con error']
     : cuar.length ? ['falla', `${plural(cuar.length, 'en cuarentena', 'en cuarentena')}`]
     : rev.length ? ['aviso', `${plural(rev.length, 'para revisar', 'para revisar')}`]
     : pend.length ? ['info', `Procesando ${pend.length}`]
     : viejo ? ['aviso', 'Sin novedades del servicio'] : ['ok', 'Funcionando'];
   const pill = { falla: 'pill-falla', aviso: 'pill-aviso', info: 'pill-info', ok: 'pill-ok' }[niv];
-  const barrido = [d.ultimoBarrido ? `último barrido ${haceCorto(d.ultimoBarrido)}` : null, d.proximoBarrido ? `próximo ${falta(d.proximoBarrido)}` : null].filter(Boolean).join(' · ');
+  const textoBarrido = [d.ultimoBarrido ? `último barrido ${haceCorto(d.ultimoBarrido)}` : null, d.proximoBarrido ? `próximo ${falta(d.proximoBarrido)}` : null].filter(Boolean).join(' · ');
   poner(caja,
     h('div', { class: 'ing-cab' },
       h('span', { class: 'pill ' + pill, text: txt }),
       sv.carpeta ? h('span', {}, 'Carpeta ', h('code', { text: textoValor(sv.carpeta) })) : null,
       sv.modo ? h('span', { class: 'etiqueta', text: textoValor(sv.modo) }) : null,
-      h('span', { class: 'tenue chico', text: barrido || (generado ? `estado escrito ${hace(generado)}` : '') })),
+      h('span', { class: 'tenue chico', text: textoBarrido || (generado ? `estado escrito ${hace(generado)}` : '') })),
     d.ok === false && d.error ? h('p', { class: 'nota aviso', text: textoValor(d.error) }) : null,
-    viejo ? h('p', { class: 'nota aviso', text: `El servicio de ingesta no actualiza su estado desde ${fecha(generado)}: puede estar detenido.` }) : null,
+    viejo ? h('p', { class: 'nota aviso', text: `El servicio de ingesta no hace un barrido desde ${fecha(barrido)}: puede estar detenido (tarea "Media - Ingesta").` }) : null,
     h('div', { class: 'ing-datos' },
       [['Importados', tot.importados], ['Para revisar', tot.revisar], ['Cuarentena', tot.cuarentena], ['Errores', tot.errores]]
         .map(([t, v]) => h('div', { class: 'parte' }, h('b', { text: textoValor(v ?? 0) }), h('span', { text: t })))),
@@ -943,7 +950,7 @@ function renderIngesta() {
     bloqueIngesta('Procesando', pend, p => itemIngesta('info', p.entrada, [p.estado, p.detalle].filter(Boolean).map(textoValor).join(' · '), p.desde ? 'desde ' + fecha(p.desde) : '')),
     bloqueIngesta('Últimas', ult, u => {
       const [n, t] = RESULTADO_INGESTA[String(u.resultado || '').toLowerCase()] || ['info', textoValor(u.resultado)];
-      return itemIngesta(n, u.titulo || u.entrada, [u.titulo && u.entrada !== u.titulo ? u.entrada : null, u.tipo, u.detalle].filter(Boolean).map(textoValor).join(' · '), [t, u.fecha ? fecha(u.fecha) : null].filter(Boolean).join(' · '));
+      return itemIngesta(n, u.titulo || u.entrada, [u.titulo && u.entrada !== u.titulo ? u.entrada : null, u.tipo, u.detalle, u.quedo ? 'el resto quedó en ' + textoValor(u.quedo) : null].filter(Boolean).map(textoValor).join(' · '), [t, u.fecha ? fecha(u.fecha) : null].filter(Boolean).join(' · '));
     }, 8),
     !cuar.length && !rev.length && !pend.length && !ult.length ? h('p', { class: 'vacio', text: 'Todavía no entró nada por la carpeta.' }) : null);
 }
@@ -1030,7 +1037,7 @@ async function sondear() {
     }
     datos.espacio = d.espacio; renderEspacio();
   }
-  if (d.ingesta) { datos.ingesta = d.ingesta; renderIngesta(); }
+  if (d.ingesta) { datos.ingesta = d.ingesta; renderIngesta(); renderAmenazas(); }
   if (Object.keys(d).length) renderResumen();
   renderMeta();
 }
