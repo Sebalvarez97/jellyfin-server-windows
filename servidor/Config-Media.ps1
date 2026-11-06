@@ -21,6 +21,11 @@ $Predeterminado = [ordered]@{
   Reporte          = [ordered]@{ DiasVisto = 60; UmbralPct = 80 }
   # Panel siempre activo (panel\Panel-Media.ps1): puerto fijo en 127.0.0.1 y cada cuantos minutos revisa cada cosa
   Panel            = [ordered]@{ Puerto = 8099; MinutosSalud = 5; MinutosDiagnostico = 15; MinutosEspacio = 30; MinutosReporte = 60; Avisos = $true }
+  # Ingesta (Ingesta-Media.ps1): carpeta donde se pega lo bajado por fuera de Seerr. Relativa a Raiz y en el
+  # MISMO disco que la biblioteca. SeriesProtegidas: TVDB ids que nunca se importan solos (van a _revisar).
+  Ingesta          = [ordered]@{ Carpeta = 'input'; EsperaSegundos = 60; BarridoSegundos = 120; Modo = 'mover'; AgregarNuevos = $true
+                                 SeguirSeriesNuevas = $false; PerfilPeliculas = 'Mejor disponible'; PerfilSeries = 'HD-1080p'
+                                 TamanoMinimoMB = 50; SeriesProtegidas = @() }
 }
 
 function Merge-Config($base, $valores) {

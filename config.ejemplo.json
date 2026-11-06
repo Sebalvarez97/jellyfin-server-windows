@@ -25,5 +25,17 @@
     "MinutosEspacio": 30,
     "MinutosReporte": 60,
     "Avisos": true
+  },
+  "Ingesta": {
+    "Carpeta": "input",
+    "EsperaSegundos": 60,
+    "BarridoSegundos": 120,
+    "Modo": "mover",
+    "AgregarNuevos": true,
+    "SeguirSeriesNuevas": false,
+    "PerfilPeliculas": "Mejor disponible",
+    "PerfilSeries": "HD-1080p",
+    "TamanoMinimoMB": 50,
+    "SeriesProtegidas": []
   }
 }

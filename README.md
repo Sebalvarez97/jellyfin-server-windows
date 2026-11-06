@@ -87,6 +87,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 | Pedir algo | Seerr: `http://<IP>:5055` |
 | Ver | Jellyfin: `http://<IP>:8096`, o sus apps para TV y celular |
 | Ver el estado de todo | Icono del panel en la bandeja, o el acceso directo "Panel del servidor de medios" (lo crea `Instalar-Panel.bat`) |
+| Sumar algo que bajé por fuera de Seerr | Pegalo en `<Raiz>\input` (se instala con `Instalar-Ingesta.bat`; ver `docs\INGESTA.md`) |
 | Liberar espacio | `Reporte-Espacio.bat`, después `Borrar-Candidatos.bat` |
 | Ordenar una biblioteca que ya tenías | `Reorganizar.bat` |
 | Actualizar los scripts después de un `git pull` | `Desplegar.bat` |
@@ -101,6 +102,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 ├── extras\                        Tus pasos adicionales (ver extras\README.md)
 ├── docs\ARQUITECTURA.md           Cómo funciona y por qué
 ├── docs\PROBLEMAS.md              Problemas conocidos y soluciones
+├── docs\INGESTA.md                Carpeta input: sumar lo bajado por fuera de Seerr
 └── config.ejemplo.json            Ejemplo de la configuración local
 ```
 

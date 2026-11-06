@@ -28,6 +28,7 @@ Una PC con Windows funciona como servidor de películas y series para la casa. A
 | qBittorrent | Descargas | 8080 | `127.0.0.1` | Usuario restringido (`media`), tarea programada |
 | Bazarr | Subtítulos | 6767 | `127.0.0.1` | Servicio, LocalService |
 | zrok (opcional) | Acceso desde fuera de casa | — | Túnel saliente | Tareas programadas, LocalService |
+| Ingesta | Importa lo que se pega en `input`, vía Radarr/Sonarr | — | — | Tarea programada "Media - Ingesta", LocalService |
 
 ## Carpetas
 
@@ -38,6 +39,7 @@ Biblioteca y descargas están **en el mismo disco a propósito**. Radarr y Sonar
 ├── Movies\Título (Año)\Título (Año).mkv  (+ .es-MX.srt)
 ├── Shows\Título (Año)\Season 01\Título - S01E01 - Episodio.mkv
 ├── Descargas\radarr\  y  Descargas\sonarr\
+├── input\                 Lo bajado por fuera de Seerr: la ingesta lo pasa a Radarr/Sonarr (docs\INGESTA.md)
 ├── secretos\              API keys y tokens (permisos solo para el dueño)
 ├── panel\                 Panel de control (siempre activo: tarea "Media - Panel", Panel-Media.bat)
 ├── config.local.json      Configuración de esta instalación (no se sube al repo)
