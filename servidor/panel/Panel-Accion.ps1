@@ -6,8 +6,8 @@
   Deja el resultado en panel\estado\<Resultado> para que el panel lo muestre.
 #>
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('Iniciar', 'Reiniciar', 'CorregirCuenta')][string]$Accion,
-  [Parameter(Mandatory = $true)][ValidateSet('JellyfinServer', 'Radarr', 'Sonarr', 'Prowlarr', 'Bazarr', 'qbittorrent', 'zrok-jellyfin', 'zrok-seerr')][string]$Objetivo,
+  [Parameter(Mandatory = $true)][ValidateSet('Iniciar', 'Reiniciar', 'CorregirCuenta', 'Mantenimiento')][string]$Accion,
+  [Parameter(Mandatory = $true)][ValidateSet('JellyfinServer', 'Radarr', 'Sonarr', 'Prowlarr', 'Bazarr', 'qbittorrent', 'zrok-jellyfin', 'zrok-seerr', 'media-arranque')][string]$Objetivo,
   [Parameter(Mandatory = $true)][ValidatePattern('^accion-\d+\.json$')][string]$Resultado
 )
 $ErrorActionPreference = 'Stop'
@@ -44,6 +44,25 @@ function Wait-Servicio([string]$n) {
 }
 
 try {
+  # Mantenimiento: corre ya la tarea SYSTEM "Media - Arranque" (Mantenimiento-Media.ps1 -Modo Salud),
+  # que revisa y levanta lo caido. Se espera hasta 4 minutos y se informa lo que dejo en ultimo-estado.json
+  if ($Accion -eq 'Mantenimiento' -or $Objetivo -eq 'media-arranque') {
+    if ($Accion -ne 'Mantenimiento' -or $Objetivo -ne 'media-arranque') { Fin $false 'no-aplica' }
+    $tm = 'Media - Arranque'
+    if (-not (Get-ScheduledTask -TaskName $tm -ErrorAction SilentlyContinue)) { Fin $false 'error' "No existe la tarea '$tm': ejecuta Instalar-Mantenimiento.bat" }
+    $ue = 'C:\ProgramData\MediaStack\ultimo-estado.json'
+    $antes = $(if (Test-Path -LiteralPath $ue) { (Get-Item -LiteralPath $ue).LastWriteTime } else { [datetime]::MinValue })
+    if ((Get-ScheduledTask -TaskName $tm).State -ne 'Running') { Start-ScheduledTask -TaskName $tm }
+    Start-Sleep -Seconds 3
+    for ($i = 0; $i -lt 240 -and (Get-ScheduledTask -TaskName $tm).State -eq 'Running'; $i++) { Start-Sleep -Seconds 1 }
+    if ((Get-ScheduledTask -TaskName $tm).State -eq 'Running') { Fin $true 'ok' 'Sigue corriendo: el resultado aparece en Diagnostico cuando termine.' }
+    if (-not (Test-Path -LiteralPath $ue) -or (Get-Item -LiteralPath $ue).LastWriteTime -le $antes) { Fin $false 'error' 'Termino sin dejar resumen: revisa C:\ProgramData\MediaStack\logs' }
+    $j = Get-Content -LiteralPath $ue -Raw -Encoding UTF8 | ConvertFrom-Json
+    $fallas = @($j.Resultados | ForEach-Object { $_ } | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Que): $($_.Detalle)" })
+    if ($fallas.Count) { Fin $false 'error' ('Quedaron fallas: ' + ($fallas -join ' | ')) }
+    Fin $true 'ok' ('{0} chequeos, todo bien.' -f @($j.Resultados).Count)
+  }
+
   if ($cuentas.ContainsKey($Objetivo)) {
     switch ($Accion) {
       'Iniciar' { Start-Service -Name $Objetivo }

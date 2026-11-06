@@ -1,29 +1,43 @@
 <#
-  Panel-Media.ps1 - Panel del servidor de medios en una sola pantalla.
-  Lo abre <Raiz>\Panel-Media.bat (doble clic). Corre con tu usuario, sin administrador.
-  Los datos de la instalacion (rutas, IP, red, puertos, zrok) salen de <Raiz>\config.local.json
-  via <Raiz>\Config-Media.ps1; si no existen, se usan los valores por defecto.
+  Panel-Media.ps1 - Panel del servidor de medios en una sola pantalla, siempre activo.
+  Lo arranca la tarea "Media - Panel" al iniciar sesion (Instalar-Panel.bat), con tu usuario y sin
+  administrador, sin ventana de consola, y queda en la bandeja de Windows. Panel-Media.bat y el
+  acceso directo abren la ventana (y levantan el panel si no estaba corriendo).
+  Los datos de la instalacion (rutas, IP, red, puertos, zrok, frecuencias) salen de
+  <Raiz>\config.local.json via <Raiz>\Config-Media.ps1; si no existen, se usan los valores por defecto.
 
-  - Escucha SOLO en 127.0.0.1, en un puerto al azar: nada queda expuesto a la red.
-  - Cada apertura genera un token secreto; sin el, el panel no responde.
+  - Escucha SOLO en 127.0.0.1, en el puerto fijo Panel.Puerto (8099): nada queda expuesto a la red.
+  - Cada arranque genera un token secreto; sin el, el panel no responde. El token queda en
+    panel\estado\instancia.json (carpeta que solo leen tu usuario, Administradores y SYSTEM).
   - Las API keys se leen del disco y nunca se mandan al navegador.
-  - Lo que necesita administrador (iniciar o reiniciar servicios y tareas) lo hace
-    Panel-Accion.ps1, y Windows pide permiso (UAC) cada vez.
+  - Los chequeos corren en segundo plano (dos runspaces) y el resultado queda guardado en
+    panel\estado\datos-*.json: la pagina lo muestra al instante y se actualiza sola (sondeo cada 2 s).
+      estado (servicios, descargas, red)   cada 10 s con la pagina abierta, cada 60 s sin ella
+      salud y amenazas                      cada Panel.MinutosSalud (5)
+      diagnostico                           cada Panel.MinutosDiagnostico (15)
+      espacio (disco y carpetas)            cada Panel.MinutosEspacio (30)
+      reporte de candidatos                 cada Panel.MinutosReporte (60), con Reporte-Espacio.ps1
+      ingesta                               cada 30 s (lee C:\ProgramData\MediaStack\ingesta-estado.json)
+  - Avisa con una notificacion de Windows si se cae un servicio o aparece una amenaza (Panel.Avisos).
+  - Lo que necesita administrador (iniciar o reiniciar servicios y tareas, correr el mantenimiento)
+    lo hace Panel-Accion.ps1, y Windows pide permiso (UAC) cada vez.
   - Borrar candidatos usa Borrar-Candidatos.ps1 (borra tambien el torrent, por los hardlinks).
-  - Si se cierra la ventana, el servidor se apaga solo a los $Inactividad segundos.
 
   Esta carpeta (panel) tiene que tener permisos propios: solo tu usuario, Administradores y SYSTEM,
   asi qBittorrent (usuario de descargas) y los servicios no pueden modificar el panel.
   Log y archivos de la sesion: panel\estado\
 #>
 param(
-  [int]$Inactividad = 180,
-  [switch]$SinNavegador
+  [switch]$Servicio,       # arranque en segundo plano (tarea al iniciar sesion): no abre la ventana
+  [int]$Puerto = 0,        # 0 = el de config.local.json (Panel.Puerto)
+  [switch]$SinNavegador,
+  [switch]$SoloFunciones   # lo usan los trabajos en segundo plano: carga las funciones y vuelve
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Panel = $PSScriptRoot
+$ScriptPanel = $PSCommandPath
 $Web = Join-Path $Panel 'web'
 $DirEstado = Join-Path $Panel 'estado'
 New-Item -ItemType Directory -Force -Path $DirEstado | Out-Null
@@ -50,6 +64,7 @@ else {
     Seerr = [pscustomobject]@{ Contenedor = 'seerr' }
     Zrok = [pscustomobject]@{ Habilitado = $false; NombreJellyfin = ''; NombreSeerr = '' }
     Reporte = [pscustomobject]@{ DiasVisto = 60; UmbralPct = 80 }
+    Panel = [pscustomobject]@{ Puerto = 8099; MinutosSalud = 5; MinutosDiagnostico = 15; MinutosEspacio = 30; MinutosReporte = 60; Avisos = $true }
   }
   function Test-EnRed([string]$Ip, [string]$Red) { $false }
 }
@@ -59,6 +74,16 @@ $ArchCsv = Join-Path $Raiz 'candidatos-borrar.csv'
 $UmbralDisco = [int]$cfg.Reporte.UmbralPct
 $IpFija = [string]$cfg.IpServidor
 $TareaQbit = "qBittorrent ($($cfg.UsuarioDescargas))"
+# Panel siempre activo: puerto fijo y frecuencias (en minutos, con un minimo para no saturar las apps)
+$Pc = $cfg.Panel
+if (-not $Puerto) { $Puerto = [int]$Pc.Puerto }
+if ($Puerto -lt 1 -or $Puerto -gt 65535) { $Puerto = 8099 }   # Config-Media.ps1 viejo, sin la seccion Panel
+function Get-Minutos($v, [int]$def, [int]$min) { $n = 0; if (-not [int]::TryParse("$v", [ref]$n)) { $n = $def }; [Math]::Max($min, $n) }
+$MinSalud = Get-Minutos $Pc.MinutosSalud 5 1
+$MinDiag = Get-Minutos $Pc.MinutosDiagnostico 15 5
+$MinEspacio = Get-Minutos $Pc.MinutosEspacio 30 10
+$MinReporte = Get-Minutos $Pc.MinutosReporte 60 10
+$AvisosOn = -not ("$($Pc.Avisos)" -match '^(false|0|no)$')
 function Get-Local([int]$puerto, [string]$ruta = '') { "http://127.0.0.1:$puerto$ruta" }
 
 # --- Que hay en el stack (mismas cuentas que Mantenimiento-Media.ps1) ---
@@ -181,8 +206,9 @@ function Test-Tuneles {
   $r
 }
 
-# --- Cache simple: lo caro (salud, diagnostico, tamano de carpetas) no se recalcula en cada pedido ---
-$Cache = @{}
+# --- Cache simple: lo caro (tuneles, tamano de carpetas) no se recalcula cada vez ---
+# Es la misma tabla (sincronizada) en el proceso principal y en los trabajos de segundo plano
+if ($null -eq $Cache) { $Cache = [hashtable]::Synchronized(@{}) }
 function Get-Cacheado([string]$clave, [int]$segundos, [scriptblock]$calcular, [bool]$forzar = $false) {
   $c = $Cache[$clave]
   if (-not $forzar -and $c -and ((Get-Date) - $c.Fecha).TotalSeconds -lt $segundos) { return $c.Valor }
@@ -822,6 +848,30 @@ function Remove-Amenaza([string]$hash) {
   [ordered]@{ ok = $true; modo = 'qbit'; nombre = $it.nombre }
 }
 
+# ===================== Ingesta (carpeta "input") =====================
+# La escribe el servicio de ingesta (modulo aparte). El panel solo la lee: el contenido viene de afuera
+# del panel y la interfaz lo muestra como texto. Si el archivo no existe, el modulo no esta instalado.
+$ArchIngesta = 'C:\ProgramData\MediaStack\ingesta-estado.json'
+function Get-Ingesta {
+  $r = [ordered]@{ generado = (Get-Date).ToString('s'); instalado = $false; ok = $false; archivo = $ArchIngesta; modificado = $null; error = ''; datos = $null }
+  if (-not (Test-Path -LiteralPath $ArchIngesta)) { return $r }
+  $f = Get-Item -LiteralPath $ArchIngesta
+  $r.instalado = $true
+  $r.modificado = $f.LastWriteTime.ToString('s')
+  if ($f.Length -gt 1MB) { $r.error = 'El archivo de estado pesa mas de 1 MB: no se lee.'; return $r }
+  try {
+    # Compartido: el servicio de ingesta puede estar escribiendolo
+    $compartido = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $fs = New-Object IO.FileStream($ArchIngesta, [IO.FileMode]::Open, [IO.FileAccess]::Read, $compartido)
+    $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+    $txt = $sr.ReadToEnd(); $sr.Close()
+    $r.datos = $txt | ConvertFrom-Json
+    $r.ok = $true
+  }
+  catch { $r.error = "No se pudo leer: $($_.Exception.Message)" }
+  $r
+}
+
 # ===================== Datos de la instalacion para la interfaz (sin secretos) =====================
 function Get-ConfigPublica {
   [ordered]@{
@@ -834,6 +884,10 @@ function Get-ConfigPublica {
     zrok = [bool]$cfg.Zrok.Habilitado
     diasVisto = [int]$cfg.Reporte.DiasVisto; umbralPct = $UmbralDisco
     puertos = $P
+    panel = [ordered]@{
+      puerto = $Puerto; avisos = $AvisosOn; archivoIngesta = $ArchIngesta
+      minutos = [ordered]@{ salud = $MinSalud; diagnostico = $MinDiag; espacio = $MinEspacio; reporte = $MinReporte }
+    }
     web = [ordered]@{
       jellyfin = (Get-Local $P.Jellyfin); seerr = (Get-Local $P.Seerr); radarr = (Get-Local $P.Radarr); sonarr = (Get-Local $P.Sonarr)
       prowlarr = (Get-Local $P.Prowlarr); bazarr = (Get-Local $P.Bazarr); qbittorrent = (Get-Local $P.qBittorrent)
@@ -954,8 +1008,12 @@ function Invoke-Accion($a) {
     }
     'amenaza-quitar' {
       $r = Remove-Amenaza ([string]$a.hash)
-      $Cache.Remove('amenazas')
+      Request-Tarea 'amenazas'
       return $r
+    }
+    'mantenimiento' {
+      # Lo mismo que hace la tarea SYSTEM "Media - Arranque": revisa y levanta lo caido (pide UAC)
+      return Start-Elevado 'Mantenimiento' 'media-arranque' 'Mantenimiento: revisar y reparar'
     }
     'indexador' {
       if ([string]$a.app -notin 'prowlarr', 'radarr', 'sonarr') { throw 'App desconocida' }
@@ -989,14 +1047,17 @@ function Invoke-Accion($a) {
       Log ("Borrar: {0}" -f ($claves -join ', '))
       return Start-Trabajo 'borrar' "Borrar $n elemento(s)" ("& '{0}' -Confirmado" -f (Join-Path $Raiz 'Borrar-Candidatos.ps1'))
     }
-    'reporte' {
-      if (@(Get-TrabajosEnCurso | Where-Object { $_.tipo -in 'borrar', 'reporte' }).Count) { return [ordered]@{ ok = $false; codigo = 'ocupado' } }
-      $Cache.Remove('carpetas')
-      return Start-Trabajo 'reporte' 'Regenerar la lista de candidatos' ("& '{0}'" -f (Join-Path $Raiz 'Reporte-Espacio.ps1'))
-    }
+    'reporte' { return Start-Reporte 'Regenerar la lista de candidatos' }
   }
   throw "Accion desconocida: $($a.tipo)"
 }
+
+# Los trabajos de segundo plano solo necesitan las funciones de arriba
+if ($SoloFunciones) { return }
+
+# Textos con tildes: este archivo es ASCII (PowerShell 5.1 lee los .ps1 sin BOM como ANSI)
+# (solo para textos fijos: T 'Se cay\u00f3'; lo que viene de afuera se concatena aparte)
+function T([string]$s) { [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) }) }
 
 # ===================== Servidor HTTP (solo 127.0.0.1) =====================
 function Open-Ventana([int]$puerto, [string]$token) {
@@ -1010,6 +1071,18 @@ function Test-Igual([string]$a, [string]$b) {
   if ($a.Length -ne $b.Length) { return $false }
   $d = 0; for ($i = 0; $i -lt $a.Length; $i++) { $d = $d -bor ([int]$a[$i] -bxor [int]$b[$i]) }
   $d -eq 0
+}
+
+# Firma del token para /ping: antes de pasarle el token por la URL, quien abre la ventana comprueba
+# que en el puerto fijo escucha este panel y no otro programa que lo haya ocupado
+function Get-Firma([string]$token, [string]$reto) {
+  $hm = New-Object Security.Cryptography.HMACSHA256 (, [Text.Encoding]::UTF8.GetBytes($token))
+  -join ($hm.ComputeHash([Text.Encoding]::UTF8.GetBytes($reto)) | ForEach-Object { $_.ToString('x2') })
+}
+function New-Aleatorio([int]$n) {
+  $b = New-Object byte[] $n
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+  -join ($b | ForEach-Object { $_.ToString('x2') })
 }
 
 function Send-Respuesta($ctx, [int]$codigo, $cuerpo, [string]$tipo = 'application/json; charset=utf-8') {
@@ -1035,6 +1108,14 @@ $Estaticos = @{
   '/estilo.css' = @{ Archivo = 'estilo.css'; Tipo = 'text/css; charset=utf-8' }
 }
 
+function Read-Cuerpo($req) {
+  if ($req.ContentLength64 -gt 100000) { throw 'Demasiado grande' }
+  $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+  $txt = $sr.ReadToEnd()
+  $sr.Close()
+  if ($txt) { $txt | ConvertFrom-Json } else { $null }
+}
+
 function Invoke-Pedido($ctx) {
   $req = $ctx.Request
   $ruta = $req.Url.AbsolutePath
@@ -1042,99 +1123,519 @@ function Invoke-Pedido($ctx) {
   if (-not [Net.IPAddress]::IsLoopback($req.RemoteEndPoint.Address) -or $req.Headers['Host'] -ne "127.0.0.1:$Puerto") {
     return Send-Respuesta $ctx 403 'Prohibido' 'text/plain; charset=utf-8'
   }
-  if ($ruta -eq '/ping') { return Send-Respuesta $ctx 200 'ok' 'text/plain; charset=utf-8' }
+  if ($ruta -eq '/ping') {
+    $reto = [string]$req.QueryString['r']
+    if ($reto -match '^[0-9a-f]{32}$') { return Send-Respuesta $ctx 200 (Get-Firma $Token $reto) 'text/plain; charset=utf-8' }
+    return Send-Respuesta $ctx 200 'ok' 'text/plain; charset=utf-8'
+  }
 
   # Primera entrada: el token viaja en la URL una sola vez, se guarda en una cookie y se saca de la URL
+  $abrir = "Abri el panel desde el icono de la bandeja, el acceso directo o $(Join-Path $Raiz 'Panel-Media.bat')."
   if ($ruta -eq '/' -and $req.QueryString['t']) {
-    if (-not (Test-Igual $req.QueryString['t'] $Token)) { return Send-Respuesta $ctx 403 'Token invalido. Abri el panel con Panel-Media.bat.' 'text/plain; charset=utf-8' }
+    if (-not (Test-Igual $req.QueryString['t'] $Token)) { return Send-Respuesta $ctx 403 "Token invalido. $abrir" 'text/plain; charset=utf-8' }
     $ctx.Response.AddHeader('Set-Cookie', "$NombreCookie=$Token; Path=/; HttpOnly; SameSite=Strict")
     $ctx.Response.AddHeader('Location', '/')
     return Send-Respuesta $ctx 302 '' 'text/plain; charset=utf-8'
   }
   $c = $req.Cookies[$NombreCookie]
-  if (-not $c -or -not (Test-Igual $c.Value $Token)) { return Send-Respuesta $ctx 403 "Abri el panel con $(Join-Path $Raiz 'Panel-Media.bat')." 'text/plain; charset=utf-8' }
+  if (-not $c -or -not (Test-Igual $c.Value $Token)) { return Send-Respuesta $ctx 403 $abrir 'text/plain; charset=utf-8' }
 
   if ($req.HttpMethod -eq 'GET' -and $Estaticos.ContainsKey($ruta)) {
     $e = $Estaticos[$ruta]
     return Send-Respuesta $ctx 200 ([IO.File]::ReadAllBytes((Join-Path $Web $e.Archivo))) $e.Tipo
   }
 
-  $forzar = ($req.QueryString['forzar'] -eq '1')
   if ($req.HttpMethod -eq 'GET') {
     switch ($ruta) {
-      '/api/config'      { return Send-Respuesta $ctx 200 (Get-ConfigPublica) }
-      '/api/estado'      { return Send-Respuesta $ctx 200 (Get-Estado) }
-      '/api/salud'       { return Send-Respuesta $ctx 200 (Get-Cacheado 'salud' 60 { Get-Salud } $forzar) }
-      '/api/amenazas'    { return Send-Respuesta $ctx 200 (Get-Cacheado 'amenazas' 60 { Get-Amenazas } $forzar) }
-      '/api/diagnostico' { return Send-Respuesta $ctx 200 (Get-Cacheado 'diag' 300 { Get-Diagnostico } $forzar) }
-      '/api/espacio'     { return Send-Respuesta $ctx 200 (Get-Espacio $forzar) }
-      '/api/trabajo'     { return Send-Respuesta $ctx 200 (Get-Trabajo ([int]$req.QueryString['id'])) }
+      '/api/config'    { return Send-Respuesta $ctx 200 (Get-ConfigPublica) }
+      '/api/novedades' {
+        # Si la pagina vuelve despues de un rato sin mirar, el estado se mide ya
+        if (((Get-Date) - $script:UltimaVisita).TotalSeconds -gt 30) { Request-Tarea 'estado' }
+        $script:UltimaVisita = Get-Date
+        $v = 0; $null = [int]::TryParse([string]$req.QueryString['v'], [ref]$v)
+        return Send-Respuesta $ctx 200 (Get-Novedades $v)
+      }
+      '/api/trabajo'   { return Send-Respuesta $ctx 200 (Get-Trabajo ([int]$req.QueryString['id'])) }
     }
   }
-  if ($req.HttpMethod -eq 'POST' -and $ruta -eq '/api/accion') {
+  if ($req.HttpMethod -eq 'POST') {
     # Solo desde la propia pagina del panel: mismo origen y encabezado propio
     if ($req.Headers['Origin'] -ne "http://127.0.0.1:$Puerto" -or $req.Headers['X-Panel'] -ne '1') { return Send-Respuesta $ctx 403 'Origen no permitido' 'text/plain; charset=utf-8' }
     if ($req.ContentLength64 -gt 100000) { return Send-Respuesta $ctx 413 'Demasiado grande' 'text/plain; charset=utf-8' }
-    $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
-    $a = $sr.ReadToEnd() | ConvertFrom-Json
-    $sr.Close()
-    Log "Accion: $($a.tipo) $($a.op) $($a.objetivo)$($a.app) $($a.id)"
-    $r = Invoke-Accion $a
-    # Lo que cambio se vuelve a medir en el proximo pedido
-    $Cache.Remove('diag'); $Cache.Remove('salud'); $Cache.Remove('amenazas')
-    return Send-Respuesta $ctx 200 $r
+    switch ($ruta) {
+      '/api/accion' {
+        $a = Read-Cuerpo $req
+        Log "Accion: $($a.tipo) $($a.op) $($a.objetivo)$($a.app) $($a.id)"
+        $r = Invoke-Accion $a
+        # Lo que cambio se vuelve a medir enseguida (la pagina pide salud y diagnostico al terminar)
+        Request-Tarea 'estado'
+        return Send-Respuesta $ctx 200 $r
+      }
+      '/api/revisar' {
+        $a = Read-Cuerpo $req
+        $pedidas = @(@($a.tareas) | ForEach-Object { [string]$_ } | Where-Object { $Tareas.Contains($_) } | Select-Object -Unique)
+        foreach ($k in $pedidas) {
+          if ($k -eq 'reporte') { $null = Start-Reporte 'Regenerar la lista de candidatos' } else { Request-Tarea $k }
+        }
+        return Send-Respuesta $ctx 200 ([ordered]@{ ok = $true; tareas = $pedidas })
+      }
+    }
   }
   Send-Respuesta $ctx 404 'No existe' 'text/plain; charset=utf-8'
 }
 
-# --- Una sola instancia: si ya hay un panel abierto, se abre otra ventana del mismo ---
-if (Test-Path -LiteralPath $ArchInstancia) {
+# ===================== Tareas en segundo plano =====================
+# Dos runspaces con las funciones del panel cargadas: "rapido" (estado e ingesta) y "lento" (lo demas,
+# de a una por vez). El proceso principal solo atiende la pagina, la bandeja y reparte el trabajo.
+# reporte es un proceso aparte (Reporte-Espacio.ps1), igual que el boton "Regenerar lista".
+$Tareas = [ordered]@{
+  estado      = @{ Worker = 'rapido'; Comando = 'Get-Estado';        Seg = 10; SegSinPagina = 60 }
+  ingesta     = @{ Worker = 'rapido'; Comando = 'Get-Ingesta';       Seg = 30 }
+  salud       = @{ Worker = 'lento';  Comando = 'Get-Salud';         Seg = 60 * $MinSalud }
+  amenazas    = @{ Worker = 'lento';  Comando = 'Get-Amenazas';      Seg = 60 * $MinSalud }
+  diagnostico = @{ Worker = 'lento';  Comando = 'Get-Diagnostico';   Seg = 60 * $MinDiag }
+  espacio     = @{ Worker = 'lento';  Comando = 'Get-Espacio $true'; Seg = 60 * $MinEspacio }
+  reporte     = @{ Worker = $null;    Comando = $null;               Seg = 60 * $MinReporte }
+}
+$ahora0 = Get-Date
+$demora = @{ estado = 0; ingesta = 1; salud = 3; amenazas = 6; diagnostico = 20; espacio = 45; reporte = 120 }
+foreach ($k in @($Tareas.Keys)) {
+  $t = $Tareas[$k]
+  $t.Clave = $k; $t.Ultimo = $null; $t.Inicio = $null; $t.Corriendo = $false; $t.Pedido = $false; $t.Ms = $null; $t.Error = ''; $t.IdTrabajo = 0
+  $t.Proximo = $ahora0.AddSeconds($demora[$k])
+}
+# La lista de candidatos se regenera solo si quedo vieja (la del mantenimiento de los domingos tambien cuenta)
+if (Test-Path -LiteralPath $ArchCsv) {
+  $Tareas.reporte.Ultimo = (Get-Item -LiteralPath $ArchCsv).LastWriteTime
+  $prox = $Tareas.reporte.Ultimo.AddSeconds($Tareas.reporte.Seg)
+  if ($prox -gt $Tareas.reporte.Proximo) { $Tareas.reporte.Proximo = $prox }
+}
+
+# Resultados: el JSON tal cual sale del trabajo, con un numero de version para mandar solo lo nuevo.
+# Se guardan en panel\estado\datos-<tarea>.json: al reiniciar, la pagina muestra lo ultimo al instante.
+$Datos = @{}
+$Version = 1
+$Utf8 = New-Object Text.UTF8Encoding $false
+foreach ($k in @($Tareas.Keys)) {
+  $f = Join-Path $DirEstado "datos-$k.json"
+  if (-not (Test-Path -LiteralPath $f)) { continue }
   try {
-    $i = Get-Content -LiteralPath $ArchInstancia -Raw | ConvertFrom-Json
-    if (Get-Process -Id $i.Pid -ErrorAction SilentlyContinue) {
-      $null = Invoke-WebRequest -Uri "http://127.0.0.1:$($i.Puerto)/ping" -UseBasicParsing -TimeoutSec 3
-      if (-not $SinNavegador) { Open-Ventana $i.Puerto $i.Token }
-      return
-    }
+    $txt = [IO.File]::ReadAllText($f, $Utf8)
+    $null = $txt | ConvertFrom-Json
+    $Datos[$k] = @{ Json = $txt; Version = 1 }
+    $Tareas[$k].Ultimo = (Get-Item -LiteralPath $f).LastWriteTime
   } catch {}
 }
 
-# Puerto libre al azar en 127.0.0.1
-$tcp = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
-$tcp.Start(); $Puerto = ([Net.IPEndPoint]$tcp.LocalEndpoint).Port; $tcp.Stop()
-$bytes = New-Object byte[] 32
-[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-$Token = -join ($bytes | ForEach-Object { $_.ToString('x2') })
-$NombreCookie = "panel_media_$Puerto"
+function Set-Dato([string]$clave, [string]$json) {
+  $script:Version++
+  $Datos[$clave] = @{ Json = $json; Version = $script:Version }
+  try { [IO.File]::WriteAllText((Join-Path $DirEstado "datos-$clave.json"), $json, $Utf8) } catch {}
+}
 
+function Request-Tarea([string]$clave) {
+  $t = $Tareas[$clave]
+  if ($t -and $t.Worker) { $t.Pedido = $true }
+}
+
+function Get-Intervalo($t) {
+  if ($t.SegSinPagina -and ((Get-Date) - $script:UltimaVisita).TotalSeconds -gt 30) { return $t.SegSinPagina }
+  $t.Seg
+}
+
+function Get-MetaTareas {
+  $m = [ordered]@{}
+  foreach ($t in $Tareas.Values) {
+    $m[$t.Clave] = [ordered]@{
+      ultimo = $(if ($t.Ultimo) { $t.Ultimo.ToString('s') } else { $null })
+      proximo = $(if ($t.Corriendo) { $null } elseif ($t.Pedido) { (Get-Date).ToString('s') } else { $t.Proximo.ToString('s') })
+      corriendo = [bool]$t.Corriendo; pedido = [bool]$t.Pedido
+      desde = $(if ($t.Corriendo -and $t.Inicio) { $t.Inicio.ToString('s') } else { $null })
+      ms = $t.Ms; error = $t.Error; cada = (Get-Intervalo $t)
+    }
+  }
+  $m
+}
+
+function Get-Novedades([int]$desde) {
+  # Una version mayor que la actual es de un arranque anterior: se manda todo
+  if ($desde -gt $script:Version) { $desde = 0 }
+  $partes = @(foreach ($k in @($Datos.Keys)) { $d = $Datos[$k]; if ($d.Version -gt $desde) { '"' + $k + '":' + $d.Json } })
+  $meta = [ordered]@{
+    version = $script:Version; inicio = $Inicio.ToString('s'); ahora = (Get-Date).ToString('s')
+    tareas = (Get-MetaTareas); trabajos = @(Get-TrabajosEnCurso)
+  }
+  $j = ConvertTo-Json -InputObject $meta -Depth 6 -Compress
+  $j.Substring(0, $j.Length - 1) + ',"datos":{' + ($partes -join ',') + '}}'
+}
+
+function New-Worker([string]$nombre) {
+  $rs = [runspacefactory]::CreateRunspace()
+  $rs.ThreadOptions = [Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+  $rs.Open()
+  $rs.SessionStateProxy.SetVariable('Cache', $Cache)
+  $ps = [powershell]::Create()
+  $ps.Runspace = $rs
+  # Carga las funciones del panel; mientras tanto el panel ya atiende la pagina
+  $null = $ps.AddScript((". '{0}' -SoloFunciones -Puerto {1}" -f ($ScriptPanel -replace "'", "''"), $Puerto))
+  @{ Nombre = $nombre; Ps = $ps; Rs = $rs; Async = $ps.BeginInvoke(); Tarea = $null; Inicio = Get-Date; Cargando = $true; Roto = $false }
+}
+
+function Remove-Worker($w) {
+  # Sin esperar: si el trabajo esta trabado, Stop() y Dispose() bloquearian el panel
+  try { $null = $w.Ps.BeginStop($null, $null) } catch {}
+  try { $w.Rs.CloseAsync() } catch {}
+}
+
+function Get-MensajeExcepcion($e) {
+  while ($e.InnerException) { $e = $e.InnerException }
+  $e.Message
+}
+
+$UltimoErrorLog = @{}
+function Receive-Worker($w) {
+  if (-not $w.Async -or -not $w.Async.IsCompleted) { return }
+  $json = $null; $err = ''
+  try {
+    $out = $w.Ps.EndInvoke($w.Async)
+    if ($out.Count) { $json = [string]$out[$out.Count - 1] }
+  }
+  catch { $err = Get-MensajeExcepcion $_.Exception }
+  # Los errores no terminales (una app que no respondio) ya quedan dentro del resultado
+  $errFlujo = $(if ($w.Ps.Streams.Error.Count) { [string]$w.Ps.Streams.Error[0] } else { '' })
+  $w.Ps.Streams.ClearStreams()
+  $w.Async = $null
+  if ($w.Cargando) {
+    $w.Cargando = $false
+    if ($err) { Log "Trabajos en segundo plano ($($w.Nombre)): no cargaron ($err)"; $w.Roto = $true }
+    return
+  }
+  $t = $Tareas[$w.Tarea]
+  $w.Tarea = $null
+  if (-not $t) { return }
+  $t.Corriendo = $false
+  $t.Ms = [int]((Get-Date) - $t.Inicio).TotalMilliseconds
+  $t.Proximo = (Get-Date).AddSeconds((Get-Intervalo $t))
+  if ($json -and $json.StartsWith('{')) {
+    $t.Error = ''; $t.Ultimo = Get-Date
+    Set-Dato $t.Clave $json
+    try { Update-Avisos $t.Clave $json } catch { Log "Avisos ($($t.Clave)): $($_.Exception.Message)" }
+  }
+  else {
+    $t.Error = $(if ($err) { $err } elseif ($errFlujo) { $errFlujo } else { 'No devolvio datos' })
+    if ($UltimoErrorLog[$t.Clave] -ne $t.Error) { Log "Tarea $($t.Clave): $($t.Error)"; $UltimoErrorLog[$t.Clave] = $t.Error }
+  }
+}
+
+function Start-EnWorker($w, $t) {
+  $w.Ps.Commands.Clear()
+  $null = $w.Ps.AddScript("`$ProgressPreference = 'SilentlyContinue'; ConvertTo-Json -InputObject ($($t.Comando)) -Depth 10 -Compress")
+  $w.Tarea = $t.Clave; $w.Inicio = Get-Date
+  $t.Corriendo = $true; $t.Pedido = $false; $t.Inicio = Get-Date
+  $w.Async = $w.Ps.BeginInvoke()
+}
+
+# Reporte de candidatos: el mismo trabajo que el boton "Regenerar lista" (uno a la vez, y no durante un borrado)
+function Start-Reporte([string]$titulo) {
+  $t = $Tareas.reporte
+  if ($t.Corriendo -or @(Get-TrabajosEnCurso | Where-Object { $_.tipo -in 'borrar', 'reporte' }).Count) { return [ordered]@{ ok = $false; codigo = 'ocupado' } }
+  $Cache.Remove('carpetas')
+  $r = Start-Trabajo 'reporte' $titulo ("& '{0}'" -f (Join-Path $Raiz 'Reporte-Espacio.ps1'))
+  $t.Corriendo = $true; $t.Inicio = Get-Date; $t.IdTrabajo = $r.trabajo; $t.Pedido = $false
+  $r
+}
+
+$Workers = @{}
+$LimiteSeg = 600   # un chequeo que tarda mas que esto se da por trabado
+function Invoke-Planificador {
+  $ahora = Get-Date
+  foreach ($n in 'rapido', 'lento') {
+    $w = $Workers[$n]
+    if ($w) { Receive-Worker $w }
+    if ($w -and $w.Async -and -not $w.Cargando -and ($ahora - $w.Inicio).TotalSeconds -gt $LimiteSeg) {
+      $t = $Tareas[$w.Tarea]
+      if ($t) { $t.Corriendo = $false; $t.Error = "Tardo mas de $([int]($LimiteSeg / 60)) minutos: se corto"; $t.Proximo = $ahora.AddSeconds((Get-Intervalo $t)) }
+      Log "Trabajo $($w.Tarea) trabado: se reinicia el runspace $n"
+      Remove-Worker $w; $w = $null
+    }
+    if ($w -and $w.Roto -and ($ahora - $w.Inicio).TotalSeconds -gt 60) { Remove-Worker $w; $w = $null }
+    if (-not $w) { $Workers[$n] = New-Worker $n }
+  }
+  foreach ($t in @($Tareas.Values)) {
+    if ($t.Corriendo -or (-not $t.Pedido -and $ahora -lt $t.Proximo)) { continue }
+    if ($t.Clave -eq 'reporte') {
+      $r = Start-Reporte 'Regenerar la lista de candidatos (automatico)'
+      if (-not $r.ok) { $t.Proximo = $ahora.AddMinutes(5) }
+      continue
+    }
+    $w = $Workers[$t.Worker]
+    if (-not $w -or $w.Async -or $w.Roto) { continue }
+    Start-EnWorker $w $t
+  }
+}
+
+# Trabajos que terminaron (reporte, borrar, acciones con UAC): se vuelve a medir lo que cambiaron
+function Update-Trabajos {
+  foreach ($k in @($Trabajos.Keys)) {
+    $tj = $Trabajos[$k]
+    if ($tj.procesado) { continue }
+    $x = Get-Trabajo $k
+    if ($x.estado -eq 'corriendo') { continue }
+    $tj.procesado = $true
+    $tr = $Tareas.reporte
+    if ($tr.Corriendo -and $tr.IdTrabajo -eq $k) {
+      $tr.Corriendo = $false; $tr.Ultimo = Get-Date; $tr.Ms = [int]((Get-Date) - $tr.Inicio).TotalMilliseconds
+      $tr.Proximo = (Get-Date).AddSeconds($tr.Seg)
+      $tr.Error = $(if ($x.estado -eq 'ok') { '' } else { 'Reporte-Espacio.ps1 termino con error (ver el detalle del trabajo)' })
+    }
+    switch ($tj.tipo) {
+      'reporte' { Request-Tarea 'espacio' }
+      'borrar' { Request-Tarea 'espacio'; Request-Tarea 'estado' }
+      'elevado' { Request-Tarea 'estado'; Request-Tarea 'salud'; Request-Tarea 'diagnostico' }
+    }
+  }
+}
+
+# ===================== Avisos de Windows y bandeja =====================
+$Senal = [hashtable]::Synchronized(@{ Salir = $false; Abrir = $false; Revisar = $false; Log = $false })
+$Resumen = @{ Caidos = @(); AmenazasGraves = 0; AmenazasLeves = 0; AvisosSalud = 0; FallasDiag = 0; AvisosDiag = 0; Cuarentena = 0; Revisar = 0 }
+$Caidos = @{}        # id -> desde cuando no funciona
+$Notificados = @{}   # id -> nombre (ya se aviso que se cayo)
+$ArchVistas = Join-Path $DirEstado 'avisos-amenazas.json'
+$AmenazasVistas = @{}
+if (Test-Path -LiteralPath $ArchVistas) { try { @(Get-Content -LiteralPath $ArchVistas -Raw | ConvertFrom-Json | ForEach-Object { $_ }) | ForEach-Object { $AmenazasVistas[[string]$_] = $true } } catch {} }
+$ArchVistasIng = Join-Path $DirEstado 'avisos-ingesta.json'
+$IngestaVistas = @{}
+if (Test-Path -LiteralPath $ArchVistasIng) { try { @(Get-Content -LiteralPath $ArchVistasIng -Raw | ConvertFrom-Json | ForEach-Object { $_ }) | ForEach-Object { $IngestaVistas[[string]$_] = $true } } catch {} }
+
+# Mismo criterio que estadoServicio() en app.js
+function Test-Caido($s) {
+  if ($s.tipo -eq 'contenedor') {
+    if (-not $s.docker) { return $true }
+    if (-not $s.motor) { return $false }
+    if ($s.contenedor -ne 'running') { return $true }
+  }
+  if ($s.estado -eq 'Running') { return ($s.responde -eq $false) }
+  $s.estado -notin 'StartPending', 'StopPending'
+}
+
+function Show-Aviso([string]$titulo, [string]$texto, [string]$tipo = 'Warning') {
+  Log "Aviso: $titulo - $texto"
+  if (-not $AvisosOn -or -not $Bandeja) { return }
+  if ($titulo.Length -gt 63) { $titulo = $titulo.Substring(0, 62) + [char]0x2026 }
+  if ($texto.Length -gt 250) { $texto = $texto.Substring(0, 249) + [char]0x2026 }
+  try { $Bandeja.ShowBalloonTip(15000, $titulo, $texto, [Windows.Forms.ToolTipIcon]$tipo) } catch {}
+}
+
+function Update-Avisos([string]$clave, [string]$json) {
+  $o = $json | ConvertFrom-Json
+  $ahora = Get-Date
+  switch ($clave) {
+    'estado' {
+      $abajo = @{}
+      foreach ($s in @($o.servicios | ForEach-Object { $_ })) { if (Test-Caido $s) { $abajo[[string]$s.id] = [string]$s.nombre } }
+      $Resumen.Caidos = @($abajo.Values)
+      $volvieron = @()
+      foreach ($id in @($Caidos.Keys)) {
+        if ($abajo.ContainsKey($id)) { continue }
+        $Caidos.Remove($id)
+        if ($Notificados.ContainsKey($id)) { $volvieron += $Notificados[$id]; $Notificados.Remove($id) }
+      }
+      foreach ($id in $abajo.Keys) { if (-not $Caidos.ContainsKey($id)) { $Caidos[$id] = $ahora } }
+      # Se avisa si sigue caido 3 minutos, y no en los primeros 5 del panel (al iniciar sesion Docker tarda en levantar)
+      $nuevos = @()
+      if (($ahora - $Inicio).TotalMinutes -ge 5) {
+        foreach ($id in $abajo.Keys) {
+          if (-not $Notificados.ContainsKey($id) -and ($ahora - $Caidos[$id]).TotalMinutes -ge 3) { $Notificados[$id] = $abajo[$id]; $nuevos += $abajo[$id] }
+        }
+      }
+      if ($nuevos.Count) {
+        $tit = $(if ($nuevos.Count -eq 1) { (T 'Se cay\u00f3 ') + $nuevos[0] } else { "Se cayeron $($nuevos.Count) servicios" })
+        $txt = ($nuevos -join ', ') + $(if ($nuevos.Count -gt 1) { ' no funcionan' } else { ' no funciona' }) + (T ' hace m\u00e1s de 3 minutos. Toc\u00e1 para abrir el panel.')
+        Show-Aviso $tit $txt 'Error'
+      }
+      elseif ($volvieron.Count) { Show-Aviso ((T 'Volvi\u00f3 a funcionar: ') + ($volvieron -join ', ')) (T 'Ya responde de nuevo.') 'Info' }
+    }
+    'amenazas' {
+      $actuales = [ordered]@{}
+      foreach ($t in @($o.torrents | ForEach-Object { $_ })) { $actuales["t:$($t.hash)".ToLower()] = [string]$t.nombre }
+      foreach ($a in @($o.archivos | ForEach-Object { $_ })) { $actuales["a:$($a.ruta)".ToLower()] = Split-Path -Leaf ([string]$a.ruta) }
+      foreach ($d in @($o.defender | ForEach-Object { $_ })) { $actuales["d:$($d.ruta)|$($d.fecha)".ToLower()] = "$($d.amenaza): $(Split-Path -Leaf ([string]$d.ruta))" }
+      # Si qBittorrent no respondio, sus torrents no "desaparecen": se conservan para no volver a avisar
+      if (-not $o.okQbit) { foreach ($k in @($AmenazasVistas.Keys)) { if ($k.StartsWith('t:') -and -not $actuales.Contains($k)) { $actuales[$k] = '' } } }
+      $nuevas = @($actuales.Keys | Where-Object { -not $AmenazasVistas.ContainsKey($_) })
+      $script:AmenazasVistas = @{}
+      foreach ($k in $actuales.Keys) { $AmenazasVistas[$k] = $true }
+      try { ConvertTo-Json -InputObject @($actuales.Keys) -Compress | Set-Content -LiteralPath $ArchVistas -Encoding UTF8 } catch {}
+      $graves = @($o.torrents | ForEach-Object { $_ } | Where-Object { $_.situacion -eq 'en-disco' }).Count + @($o.archivos | ForEach-Object { $_ }).Count + @($o.defender | ForEach-Object { $_ }).Count
+      $Resumen.AmenazasGraves = $graves
+      $Resumen.AmenazasLeves = [Math]::Max(0, $actuales.Count - $graves)
+      if ($nuevas.Count) {
+        Show-Aviso $(if ($nuevas.Count -eq 1) { 'Amenaza nueva en las descargas' } else { "$($nuevas.Count) amenazas nuevas en las descargas" }) `
+          ([string]$actuales[$nuevas[0]] + $(if ($nuevas.Count -gt 1) { " y $($nuevas.Count - 1)" + (T ' m\u00e1s') }) + (T '. Toc\u00e1 para revisarlas en el panel.')) 'Warning'
+      }
+    }
+    'ingesta' {
+      # Lo que el modulo de ingesta manda a cuarentena (ejecutables, comprimidos raros) tambien es una amenaza
+      $d = $(if ($o.ok) { $o.datos } else { $null })
+      $cuar = @($(if ($d) { $d.cuarentena | ForEach-Object { $_ } }) | Where-Object { $_ })
+      $Resumen.Cuarentena = $cuar.Count
+      $Resumen.Revisar = @($(if ($d) { $d.revisar | ForEach-Object { $_ } }) | Where-Object { $_ }).Count
+      if (-not $d) { break }
+      $actuales = [ordered]@{}
+      foreach ($c in $cuar) { $actuales["i:$($c.ruta)|$($c.fecha)".ToLower()] = [string]$c.nombre }
+      $nuevas = @($actuales.Keys | Where-Object { -not $IngestaVistas.ContainsKey($_) })
+      $script:IngestaVistas = @{}
+      foreach ($k in $actuales.Keys) { $IngestaVistas[$k] = $true }
+      try { ConvertTo-Json -InputObject @($actuales.Keys) -Compress | Set-Content -LiteralPath $ArchVistasIng -Encoding UTF8 } catch {}
+      if ($nuevas.Count) {
+        Show-Aviso (T 'Ingesta: algo quedó en cuarentena') `
+          ([string]$actuales[$nuevas[0]] + $(if ($nuevas.Count -gt 1) { " y $($nuevas.Count - 1)" + (T ' más') }) + (T '. No se importó: revisalo en el panel.')) 'Warning'
+      }
+    }
+    'salud' {
+      $Resumen.AvisosSalud =@($o.items | ForEach-Object { $_ } | Where-Object { $_.nivel -in 'warning', 'error' }).Count + @($o.cola | ForEach-Object { $_ }).Count
+    }
+    'diagnostico' {
+      $ch = @($o.chequeos | ForEach-Object { $_ })
+      $Resumen.FallasDiag = @($ch | Where-Object { $_.estado -in 'falla', 'error' }).Count
+      $Resumen.AvisosDiag = @($ch | Where-Object { $_.estado -eq 'aviso' }).Count
+    }
+  }
+  Update-Bandeja
+}
+
+function Update-Bandeja {
+  if (-not $Bandeja) { return }
+  $r = $Resumen
+  $problemas = $r.Caidos.Count + $r.AmenazasGraves + $r.FallasDiag + $r.Cuarentena
+  $avisos = $r.AmenazasLeves + $r.AvisosSalud + $r.AvisosDiag + $r.Revisar
+  $nivel = $(if ($problemas) { 'falla' } elseif ($avisos) { 'aviso' } else { 'ok' })
+  $txt = $(if ($r.Caidos.Count) { (T 'Ca\u00eddo: ') + ($r.Caidos -join ', ') }
+    elseif ($problemas) { "$problemas problema$(if ($problemas -gt 1) { 's' })$(if ($avisos) { " - $avisos aviso$(if ($avisos -gt 1) { 's' })" })" }
+    elseif ($avisos) { "Funciona - $avisos aviso$(if ($avisos -gt 1) { 's' })" }
+    else { 'Todo en orden' })
+  $txt = "Servidor de medios: $txt"
+  if ($txt.Length -gt 63) { $txt = $txt.Substring(0, 62) + [char]0x2026 }
+  if ($Bandeja.Text -ne $txt) { $Bandeja.Text = $txt }
+  if ($script:NivelBandeja -ne $nivel) { $Bandeja.Icon = $Iconos[$nivel]; $script:NivelBandeja = $nivel }
+}
+
+function New-Bandeja {
+  Add-Type -AssemblyName System.Windows.Forms
+  . (Join-Path $Panel 'Panel-Icono.ps1')
+  $script:Iconos = @{ neutro = (New-IconoPanel '#3b5bdb'); ok = (New-IconoPanel '#17804a'); aviso = (New-IconoPanel '#d08700'); falla = (New-IconoPanel '#c42b2b') }
+  $b = New-Object Windows.Forms.NotifyIcon
+  $b.Icon = $Iconos.neutro
+  $b.Text = 'Servidor de medios: revisando...'
+  $menu = New-Object Windows.Forms.ContextMenuStrip
+  $s = $Senal
+  $it = $menu.Items.Add('Abrir el panel'); $it.Font = New-Object Drawing.Font($it.Font, [Drawing.FontStyle]::Bold)
+  $it.add_Click({ $s.Abrir = $true }.GetNewClosure())
+  $menu.Items.Add('Revisar todo ahora').add_Click({ $s.Revisar = $true }.GetNewClosure())
+  $menu.Items.Add('Ver el registro (log)').add_Click({ $s.Log = $true }.GetNewClosure())
+  $null = $menu.Items.Add('-')
+  $menu.Items.Add((T 'Cerrar el panel (vuelve al pr\u00f3ximo inicio de sesi\u00f3n)')).add_Click({ $s.Salir = $true }.GetNewClosure())
+  $b.ContextMenuStrip = $menu
+  $b.add_MouseClick({ param($o, $e) if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { $s.Abrir = $true } }.GetNewClosure())
+  $b.add_BalloonTipClicked({ $s.Abrir = $true }.GetNewClosure())
+  $b.Visible = $true
+  $b
+}
+
+# Limpieza: archivos de trabajos viejos y el log del panel
+function Clear-EstadoViejo {
+  Get-ChildItem -LiteralPath $DirEstado -File | Where-Object { $_.Name -match '^(trabajo|accion)-' -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -ErrorAction SilentlyContinue
+  $lg = Get-Item -LiteralPath $LogPanel -ErrorAction SilentlyContinue
+  if ($lg -and $lg.Length -gt 2MB) { Move-Item -LiteralPath $LogPanel -Destination "$LogPanel.anterior" -Force -ErrorAction SilentlyContinue }
+}
+
+$Ritmo = @{ Plan = [datetime]::MinValue; Trab = [datetime]::MinValue; Limpieza = [datetime]::MinValue; Error = [datetime]::MinValue }
+function Invoke-Ciclo {
+  try {
+    if ($Bandeja) { [Windows.Forms.Application]::DoEvents() }
+    if ($Senal.Abrir) { $Senal.Abrir = $false; Open-Ventana $Puerto $Token }
+    if ($Senal.Revisar) { $Senal.Revisar = $false; foreach ($k in @($Tareas.Keys)) { Request-Tarea $k } }
+    if ($Senal.Log) { $Senal.Log = $false; Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$LogPanel`"" }
+    $ahora = Get-Date
+    if (($ahora - $Ritmo.Plan).TotalMilliseconds -ge 500) { $Ritmo.Plan = $ahora; Invoke-Planificador }
+    if (($ahora - $Ritmo.Trab).TotalSeconds -ge 2) { $Ritmo.Trab = $ahora; Update-Trabajos }
+    if (($ahora - $Ritmo.Limpieza).TotalHours -ge 12) { $Ritmo.Limpieza = $ahora; Clear-EstadoViejo }
+  }
+  catch {
+    # Un error aca no tiene que tirar el panel; se anota como mucho una vez por minuto
+    if (((Get-Date) - $Ritmo.Error).TotalSeconds -gt 60) { $Ritmo.Error = Get-Date; Log "Error en el ciclo: $($_.Exception.Message)" }
+  }
+}
+
+# ===================== Arranque =====================
+# --- Una sola instancia: si ya hay un panel corriendo (y es este panel), se abre otra ventana del mismo ---
+function Get-InstanciaViva {
+  if (-not (Test-Path -LiteralPath $ArchInstancia)) { return $null }
+  try {
+    $i = Get-Content -LiteralPath $ArchInstancia -Raw | ConvertFrom-Json
+    if (-not (Get-Process -Id $i.Pid -ErrorAction SilentlyContinue)) { return $null }
+    $reto = New-Aleatorio 16
+    $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$($i.Puerto)/ping?r=$reto" -UseBasicParsing -TimeoutSec 5
+    if (Test-Igual ([string]$resp.Content).Trim() (Get-Firma $i.Token $reto)) { return $i }
+  } catch {}
+  $null
+}
+$viva = Get-InstanciaViva
+if ($viva) {
+  if (-not $Servicio -and -not $SinNavegador) { Open-Ventana $viva.Puerto $viva.Token }
+  return
+}
+
+$Token = New-Aleatorio 32
+$NombreCookie = "panel_media_$Puerto"
 $listener = New-Object Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:$Puerto/")
-$listener.Start()
-[ordered]@{ Pid = $PID; Puerto = $Puerto; Token = $Token; Inicio = (Get-Date).ToString('s') } | ConvertTo-Json | Set-Content -LiteralPath $ArchInstancia -Encoding UTF8
-Log "Panel iniciado en http://127.0.0.1:$Puerto (pid $PID)"
-if (-not $SinNavegador) { Open-Ventana $Puerto $Token }
+try { $listener.Start() }
+catch {
+  Log "No se pudo escuchar en 127.0.0.1:$Puerto ($($_.Exception.Message)). Cambia Panel.Puerto en config.local.json si otro programa lo usa."
+  if (-not $Servicio) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $msg = (T "El puerto $Puerto est\u00e1 ocupado por otro programa.`n`nCambi\u00e1 Panel.Puerto en ") + (Join-Path $Raiz 'config.local.json') + (T ' y volv\u00e9 a abrir el panel.')
+    $null = [Windows.Forms.MessageBox]::Show($msg, 'Panel del servidor de medios', 'OK', 'Warning')
+  }
+  exit 1
+}
+$Inicio = Get-Date
+$UltimaVisita = [datetime]::MinValue
+[ordered]@{ Pid = $PID; Puerto = $Puerto; Token = $Token; Inicio = $Inicio.ToString('s') } | ConvertTo-Json | Set-Content -LiteralPath $ArchInstancia -Encoding UTF8
+Log "Panel iniciado en http://127.0.0.1:$Puerto (pid $PID$(if ($Servicio) { ', al iniciar sesion' }))"
+Clear-EstadoViejo
+$Ritmo.Limpieza = Get-Date
+$Bandeja = $null
+try { $Bandeja = New-Bandeja } catch { Log "Sin icono en la bandeja: $($_.Exception.Message)" }
+Invoke-Planificador
+if (-not $Servicio -and -not $SinNavegador) { Open-Ventana $Puerto $Token }
 
-$UltimoPedido = Get-Date
+$CodigoSalida = 0
 try {
-  while ($true) {
+  while (-not $Senal.Salir) {
     $ar = $listener.BeginGetContext($null, $null)
-    while (-not $ar.AsyncWaitHandle.WaitOne(1000)) {
-      # Sin pedidos (ventana cerrada) y sin trabajos en curso: se apaga
-      if (((Get-Date) - $UltimoPedido).TotalSeconds -gt $Inactividad -and -not @(Get-TrabajosEnCurso).Count) { throw 'inactivo' }
+    while (-not $ar.AsyncWaitHandle.WaitOne(150)) {
+      Invoke-Ciclo
+      if ($Senal.Salir) { break }
     }
+    if ($Senal.Salir) { break }
     $ctx = $listener.EndGetContext($ar)
-    $UltimoPedido = Get-Date
     try { Invoke-Pedido $ctx }
     catch {
       Log "Error en $($ctx.Request.HttpMethod) $($ctx.Request.Url.AbsolutePath): $($_.Exception.Message)"
       try { Send-Respuesta $ctx 500 ([ordered]@{ error = $_.Exception.Message }) } catch {}
     }
+    Invoke-Ciclo
   }
 }
-catch { if ("$_" -ne 'inactivo') { Log "Error fatal: $($_.Exception.Message)" } }
+catch { Log "Error fatal: $($_.Exception.Message)"; $CodigoSalida = 1 }
 finally {
+  if ($Bandeja) { $Bandeja.Visible = $false; $Bandeja.Dispose() }
+  foreach ($w in @($Workers.Values)) { Remove-Worker $w }
   $listener.Stop(); $listener.Close()
   Remove-Item -LiteralPath $ArchInstancia -ErrorAction SilentlyContinue
-  Get-ChildItem -LiteralPath $DirEstado -Include 'trabajo-*', 'accion-*' -File -Recurse | Where-Object LastWriteTime -lt (Get-Date).AddDays(-7) | Remove-Item -ErrorAction SilentlyContinue
   Log 'Panel cerrado'
 }
+exit $CodigoSalida

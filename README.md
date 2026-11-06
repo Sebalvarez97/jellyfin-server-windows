@@ -35,7 +35,7 @@ Servidor de películas y series para la casa, en una PC con Windows. Alguien pid
   - Si solo hay audio original, baja subtítulos en latino.
   - Las versiones dobladas sin el audio original quedan como último recurso.
 - **Mantenimiento automático:** chequeo de salud al arrancar, actualizaciones semanales y reporte de espacio con candidatos a borrar (vos aprobás).
-- **Panel de control** de doble clic, con el estado de todo, avisos y acciones.
+- **Panel de control** siempre activo (icono en la bandeja), con el estado de todo en vivo, avisos de Windows si se cae algo o aparece una amenaza, y acciones.
 
 ## Requisitos
 
@@ -86,7 +86,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 |---|---|
 | Pedir algo | Seerr: `http://<IP>:5055` |
 | Ver | Jellyfin: `http://<IP>:8096`, o sus apps para TV y celular |
-| Ver el estado de todo | `Panel-Media.bat` en la carpeta del servidor |
+| Ver el estado de todo | Icono del panel en la bandeja, o el acceso directo "Panel del servidor de medios" (lo crea `Instalar-Panel.bat`) |
 | Liberar espacio | `Reporte-Espacio.bat`, después `Borrar-Candidatos.bat` |
 | Ordenar una biblioteca que ya tenías | `Reorganizar.bat` |
 | Actualizar los scripts después de un `git pull` | `Desplegar.bat` |

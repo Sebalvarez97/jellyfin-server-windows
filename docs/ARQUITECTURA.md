@@ -39,7 +39,7 @@ Biblioteca y descargas están **en el mismo disco a propósito**. Radarr y Sonar
 ├── Shows\Título (Año)\Season 01\Título - S01E01 - Episodio.mkv
 ├── Descargas\radarr\  y  Descargas\sonarr\
 ├── secretos\              API keys y tokens (permisos solo para el dueño)
-├── panel\                 Panel de control (Panel-Media.bat)
+├── panel\                 Panel de control (siempre activo: tarea "Media - Panel", Panel-Media.bat)
 ├── config.local.json      Configuración de esta instalación (no se sube al repo)
 └── *.bat / *.ps1          Scripts del servidor
 ```
@@ -87,6 +87,34 @@ Si el audio no está en español, Bazarr baja subtítulos en latino: perfil `ea`
 Radarr, Sonarr y Prowlarr se actualizan solos. Los logs quedan en `C:\ProgramData\MediaStack\logs`.
 
 El reporte de espacio (`Reporte-espacio.html`) marca como candidato a borrar lo visto completo hace más de 60 días, y sugiere borrar solo si el disco pasa el 80%. No borra nada sin un `SI` explícito en `candidatos-borrar.csv`.
+
+## Panel siempre activo
+
+`Instalar-Panel.bat` crea la tarea **Media - Panel**: al iniciar sesión corre `panel\Panel-Media.ps1 -Servicio` con el usuario de la casa, sin administrador y sin ventana (`conhost --headless`). Queda un icono en la bandeja (verde, amarillo o rojo según el estado) y un acceso directo en el menú Inicio y el Escritorio.
+
+```
+ Tarea "Media - Panel" (tu usuario, al iniciar sesión)
+   └─ Panel-Media.ps1 ─┬─ HttpListener 127.0.0.1:8099  (token + cookie, Origin en los POST)
+                       ├─ runspace "rapido": estado, ingesta
+                       ├─ runspace "lento":  salud, amenazas, diagnóstico, espacio (de a uno)
+                       ├─ Reporte-Espacio.ps1 (proceso aparte, como el botón "Regenerar lista")
+                       └─ icono de la bandeja + notificaciones de Windows
+ Página (Edge --app) ── GET /api/novedades cada 2 s: solo lo que cambió desde la última vez
+```
+
+| Qué | Cada cuánto | Config (`config.local.json` → `Panel`) |
+|---|---|---|
+| Estado: servicios, descargas, red | 10 s con la página abierta, 60 s sin ella | — |
+| Ingesta (`C:\ProgramData\MediaStack\ingesta-estado.json`) | 30 s | — |
+| Avisos de salud y amenazas | 5 min | `MinutosSalud` |
+| Diagnóstico | 15 min | `MinutosDiagnostico` |
+| Espacio (disco y carpetas) | 30 min | `MinutosEspacio` |
+| Lista de candidatos a borrar | 60 min | `MinutosReporte` |
+
+- Cada tarjeta tiene **Revisar ahora** y muestra cuándo se actualizó y cuándo toca la próxima revisión. Los resultados quedan en `panel\estado\datos-*.json`: al reiniciar, la página los muestra al instante.
+- **Por qué con el usuario de la casa:** el panel sirve una página web, así que nunca SYSTEM. LocalService no puede usar Docker, ni leer `secretos\`, ni mostrar el icono o las notificaciones, y es la cuenta de Radarr y Sonarr. Lo que necesita administrador (reiniciar servicios, **Correr mantenimiento** = la tarea "Media - Arranque") sigue pidiendo UAC.
+- **Puerto fijo, sin exponer el token:** el token cambia en cada arranque y queda en `panel\estado\instancia.json` (solo lo leen el usuario, Administradores y SYSTEM). Antes de abrir la ventana, el acceso directo verifica con un desafío (HMAC del token) que quien escucha en el puerto es el panel y no otro programa.
+- **Avisos** (`Avisos: false` los apaga): un servicio caído más de 3 minutos (no en los primeros 5 del arranque), cuando vuelve, una amenaza nueva en las descargas o algo nuevo en la cuarentena de la ingesta.
 
 ## Por qué no todo en Docker
 

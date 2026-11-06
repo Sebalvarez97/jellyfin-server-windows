@@ -63,6 +63,7 @@ function panelCaido() {
   $('#caido').hidden = false;
 }
 async function api(ruta, opciones = {}) {
+  if (caido) throw new Error('Sin conexión con el panel');
   let r;
   try {
     r = await fetch(ruta, { credentials: 'same-origin', cache: 'no-store', ...opciones, headers: { 'X-Panel': '1', 'Content-Type': 'application/json' } });
@@ -91,7 +92,7 @@ async function cargarConfig() {
 }
 
 // ---------- estado compartido ----------
-const datos = { estado: null, salud: null, diag: null, espacio: null, amenazas: null };
+const datos = { estado: null, salud: null, diag: null, espacio: null, amenazas: null, ingesta: null };
 const ocupados = new Set();          // botones con una accion en curso
 const seleccion = new Set();         // claves de candidatos tildados
 let verTodo = false;
@@ -189,11 +190,8 @@ async function ejecutar(clave, cuerpo, titulo, { alTerminar, mostrarSalida = fal
   };
   setTimeout(seguir, 1500);
 }
-function refrescarPronto() {
-  setTimeout(cargarEstado, 500);
-  setTimeout(() => cargarSalud(true), 1500);
-  setTimeout(() => cargarDiag(true), 4000);
-}
+// Despues de una accion: el panel vuelve a medir lo que pudo cambiar (llega solo con el sondeo)
+function refrescarPronto() { revisar('estado', 'salud', 'diagnostico'); }
 
 // ---------- KPIs ----------
 function estadoServicio(s) {
@@ -497,7 +495,7 @@ function renderSalud() {
       cfg.web[c.app] ? h('a', { class: 'btn btn-chico btn-link', href: cfg.web[c.app] + '/activity/queue', target: '_blank', rel: 'noopener', text: 'Ver cola' }) : h('span')))));
   }
   poner($('#salud'), cuerpo);
-  $('#salud-nota').textContent = `Lo que reporta cada app · revisado ${hace(s.generado)}`;
+  $('#salud-nota').textContent = 'Lo que reporta cada app.';
 }
 async function reintentarIndexador(base, ixs) {
   const apps = ixs.map(x => APPS[x.app]).join(', ');
@@ -701,7 +699,7 @@ function renderDiag() {
     oks.length ? h('details', { class: 'oks-det' },
       h('summary', { class: 'tenue', style: { cursor: 'pointer', marginTop: '12px' }, text: `${oks.length} chequeos en orden: ${oks.map(c => (DIAG[c.id] || { titulo: c.id }).titulo).join(' · ')}` }),
       h('div', { class: 'diag', style: { marginTop: '10px' } }, oks.map(tarjeta))) : null);
-  $('#diag-nota').textContent = `Revisado ${hace(dg.generado)}.`;
+
 }
 
 // ---------- espacio y candidatos ----------
@@ -760,7 +758,8 @@ function renderEspacio() {
         selFilas.length ? h('button', { class: 'btn btn-chico', text: 'Destildar', onclick: () => { seleccion.clear(); renderEspacio(); } }) : null,
         h('button', { class: 'btn btn-chico btn-peligro', text: ocupados.has('borrar') ? 'Borrando…' : 'Borrar seleccionados', disabled: (!selFilas.length || ocupados.has('borrar')) || null, onclick: () => borrar(selFilas) }))),
     e.borrados.length ? h('div', { class: 'borrados' }, h('b', { text: 'Últimos borrados: ' }), e.borrados.slice().reverse().map(b => `${b.titulo}${b.temporada ? ' T' + b.temporada : ''} (${b.gb} GB, ${fecha(b.fecha)})`).join(' · ')) : null);
-  $('#espacio-nota').textContent = e.csvFecha ? `Lista generada ${hace(e.csvFecha)} (${fecha(e.csvFecha)}) · se regenera sola los domingos` : 'Todavía no hay lista: tocá Regenerar lista.';
+  const cadaRep = cfg.panel && cfg.panel.minutos ? cfg.panel.minutos.reporte : null;
+  $('#espacio-nota').textContent = e.csvFecha ? `Lista generada ${hace(e.csvFecha)} (${fecha(e.csvFecha)}) · se regenera sola ${cadaRep ? 'cada ' + cadaMin(cadaRep) : 'cada tanto'}` : 'Todavía no hay lista: tocá Regenerar lista.';
 }
 async function borrar(filas) {
   const total = filas.reduce((a, f) => a + f.gb, 0);
@@ -779,6 +778,15 @@ async function borrar(filas) {
     alTerminar: () => { seleccion.clear(); cargarEspacio(true); }
   });
   renderEspacio();
+}
+async function correrMantenimiento() {
+  const ok = await confirmar({
+    titulo: 'Correr el mantenimiento ahora', boton: 'Correr', uac: true,
+    cuerpo: h('div', {},
+      h('p', { text: 'Ejecuta ya la tarea "Media - Arranque" (la misma que corre como SYSTEM al iniciar Windows): revisa cada servicio, corrige la cuenta con la que corre, levanta lo que esté caído, inicia qBittorrent y los túneles si no corren, arranca Seerr y sube a 5 los seeders mínimos de los indexadores nuevos de Radarr.' }),
+      h('p', { class: 'tenue', text: 'No actualiza nada (eso es solo los domingos). Tarda uno o dos minutos; el resultado aparece en Diagnóstico → Mantenimiento automático.' }))
+  });
+  if (ok) ejecutar('mantenimiento', { tipo: 'mantenimiento' }, 'Mantenimiento: revisar y reparar', { alTerminar: () => revisar('estado', 'salud', 'diagnostico') });
 }
 async function regenerar() {
   const ok = await confirmar({
@@ -831,7 +839,7 @@ function renderAmenazas() {
   if (!cuerpo.length) cuerpo.push(h('div', { class: 'todo-ok' }, h('span', { class: 'punto ok' }), 'No hay descargas sospechosas ni archivos peligrosos.'));
   cuerpo.push(h('p', { class: 'tenue chico', style: { marginTop: '10px' }, text: `Se revisan los archivos de cada torrent de Radarr y Sonarr (${a.extensiones.map(x => '.' + x).join(' ')}), la carpeta ${cfg.carpetas.descargas} y lo que detectó Windows Defender dentro de la carpeta del servidor.` }));
   poner($('#amenazas'), cuerpo);
-  $('#amenazas-nota').textContent = `Descargas falsas o con archivos peligrosos · revisado ${hace(a.generado)}`;
+  $('#amenazas-nota').textContent = 'Descargas falsas o con archivos peligrosos.';
 }
 async function quitarAmenaza(t) {
   const app = t.cola ? APPS[t.cola.app] : null;
@@ -868,51 +876,179 @@ function renderResumen() {
   }
   if (s) { avisos += s.items.filter(i => i.nivel === 'warning' || i.nivel === 'error').length + s.cola.length + s.caidas.length; }
   if (dg) { fallas += dg.chequeos.filter(c => c.estado === 'falla' || c.estado === 'error').length; avisos += dg.chequeos.filter(c => c.estado === 'aviso').length; }
+  const ing = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos;
+  if (ing) { fallas += arr(ing.cuarentena).length; avisos += arr(ing.revisar).length; }
   const p = $('#resumen');
   if (fallas) { p.className = 'pill pill-falla'; p.textContent = `${plural(fallas, 'problema', 'problemas')}${avisos ? ' · ' + plural(avisos, 'aviso', 'avisos') : ''}`; }
   else if (avisos) { p.className = 'pill pill-aviso'; p.textContent = `Funciona · ${plural(avisos, 'aviso', 'avisos')}`; }
   else { p.className = 'pill pill-ok'; p.textContent = 'Todo en orden'; }
-  $('#actualizado').textContent = 'Actualizado ' + new Date(e.generado).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-// ---------- carga ----------
-async function cargarEstado() {
-  try { datos.estado = await api('/api/estado'); } catch { return; }
-  renderKpis(); renderServicios(); renderDescargas(); renderResumen();
+// ---------- ingesta (modulo aparte: carpeta "input", Ingesta-Media.ps1) ----------
+// El archivo lo escribe el servicio de ingesta: todo su contenido se muestra como texto.
+const RESULTADO_INGESTA = {
+  importado: ['ok', 'Importado'], parcial: ['aviso', 'Importado a medias'], revisar: ['aviso', 'Para revisar'],
+  cuarentena: ['falla', 'Cuarentena'], error: ['falla', 'Error']
+};
+const textoValor = v => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+const arr = v => Array.isArray(v) ? v : (v == null ? [] : [v]);
+function itemIngesta(nivel, titulo, det, der) {
+  return h('div', { class: 'aviso-item' }, h('span', { class: 'punto ' + nivel }),
+    h('div', {}, h('div', { class: 'titulo', text: textoValor(titulo) || '(sin nombre)' }), det ? h('div', { class: 'det', text: det }) : null),
+    h('span', { class: 'tenue chico', text: der || '' }));
 }
-async function cargarSalud(forzar) {
-  try { datos.salud = await api('/api/salud' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#salud'), h('p', { class: 'vacio', text: 'No se pudo leer: ' + e.message })); return; }
-  renderSalud(); renderServicios(); renderResumen();
+function bloqueIngesta(titulo, items, fila, max = 10) {
+  if (!items.length) return null;
+  return h('div', { class: 'ing-bloque' }, h('b', { text: `${titulo} (${items.length})` }),
+    h('div', { class: 'lista' }, items.slice(0, max).map(fila)),
+    items.length > max ? h('p', { class: 'tenue chico', text: `… y ${items.length - max} más` }) : null);
 }
-async function cargarDiag(forzar) {
-  if (forzar) $('#diag-nota').textContent = 'Revisando…';
-  try { datos.diag = await api('/api/diagnostico' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#diag'), h('p', { class: 'vacio', text: 'No se pudo revisar: ' + e.message })); return; }
-  renderDiag(); renderResumen();
+function renderIngesta() {
+  const g = datos.ingesta;
+  if (!g) return;
+  const caja = $('#ingesta');
+  if (!g.instalado) {
+    poner(caja, h('div', { class: 'ing-cab' }, h('span', { class: 'pill pill-neutro', text: 'No instalado' })),
+      h('p', { class: 'tenue chico', text: `Cuando el módulo de ingesta esté instalado, su estado aparece acá (lee ${g.archivo}).` }));
+    return;
+  }
+  if (!g.ok || !g.datos || typeof g.datos !== 'object') { poner(caja, h('p', { class: 'vacio', text: g.error || 'No se pudo leer el estado de la ingesta.' })); return; }
+  const d = g.datos, sv = d.servicio || {}, tot = d.totales || {};
+  const cuar = arr(d.cuarentena), rev = arr(d.revisar), pend = arr(d.pendientes), ult = arr(d.ultimas);
+  const generado = d.generado || g.modificado;
+  // Si no reescribe el estado en 3 barridos (minimo 10 min), el servicio probablemente esta detenido
+  const limite = Math.max(600, 3 * (Number(sv.barridoSegundos) || 120)) * 1000;
+  const viejo = generado && (Date.now() - new Date(generado).getTime()) > limite;
+  const [niv, txt] = d.ok === false ? ['falla', 'Con error']
+    : cuar.length ? ['falla', `${plural(cuar.length, 'en cuarentena', 'en cuarentena')}`]
+    : rev.length ? ['aviso', `${plural(rev.length, 'para revisar', 'para revisar')}`]
+    : pend.length ? ['info', `Procesando ${pend.length}`]
+    : viejo ? ['aviso', 'Sin novedades del servicio'] : ['ok', 'Funcionando'];
+  const pill = { falla: 'pill-falla', aviso: 'pill-aviso', info: 'pill-info', ok: 'pill-ok' }[niv];
+  const barrido = [d.ultimoBarrido ? `último barrido ${haceCorto(d.ultimoBarrido)}` : null, d.proximoBarrido ? `próximo ${falta(d.proximoBarrido)}` : null].filter(Boolean).join(' · ');
+  poner(caja,
+    h('div', { class: 'ing-cab' },
+      h('span', { class: 'pill ' + pill, text: txt }),
+      sv.carpeta ? h('span', {}, 'Carpeta ', h('code', { text: textoValor(sv.carpeta) })) : null,
+      sv.modo ? h('span', { class: 'etiqueta', text: textoValor(sv.modo) }) : null,
+      h('span', { class: 'tenue chico', text: barrido || (generado ? `estado escrito ${hace(generado)}` : '') })),
+    d.ok === false && d.error ? h('p', { class: 'nota aviso', text: textoValor(d.error) }) : null,
+    viejo ? h('p', { class: 'nota aviso', text: `El servicio de ingesta no actualiza su estado desde ${fecha(generado)}: puede estar detenido.` }) : null,
+    h('div', { class: 'ing-datos' },
+      [['Importados', tot.importados], ['Para revisar', tot.revisar], ['Cuarentena', tot.cuarentena], ['Errores', tot.errores]]
+        .map(([t, v]) => h('div', { class: 'parte' }, h('b', { text: textoValor(v ?? 0) }), h('span', { text: t })))),
+    bloqueIngesta('Cuarentena (posibles amenazas)', cuar, c => itemIngesta('falla', c.nombre,
+      [c.motivo, arr(c.archivos).length ? 'archivos: ' + arr(c.archivos).slice(0, 5).map(textoValor).join(', ') : null].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : '')),
+    bloqueIngesta('Para revisar a mano', rev, r => itemIngesta('aviso', r.nombre, textoValor(r.motivo), r.fecha ? fecha(r.fecha) : '')),
+    bloqueIngesta('Procesando', pend, p => itemIngesta('info', p.entrada, [p.estado, p.detalle].filter(Boolean).map(textoValor).join(' · '), p.desde ? 'desde ' + fecha(p.desde) : '')),
+    bloqueIngesta('Últimas', ult, u => {
+      const [n, t] = RESULTADO_INGESTA[String(u.resultado || '').toLowerCase()] || ['info', textoValor(u.resultado)];
+      return itemIngesta(n, u.titulo || u.entrada, [u.titulo && u.entrada !== u.titulo ? u.entrada : null, u.tipo, u.detalle].filter(Boolean).map(textoValor).join(' · '), [t, u.fecha ? fecha(u.fecha) : null].filter(Boolean).join(' · '));
+    }, 8),
+    !cuar.length && !rev.length && !pend.length && !ult.length ? h('p', { class: 'vacio', text: 'Todavía no entró nada por la carpeta.' }) : null);
 }
-async function cargarAmenazas(forzar) {
-  try { datos.amenazas = await api('/api/amenazas' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#amenazas'), h('p', { class: 'vacio', text: 'No se pudo revisar: ' + e.message })); return; }
-  renderAmenazas(); renderResumen();
+
+// ---------- tiempo real: el panel revisa en segundo plano y la pagina pregunta que hay de nuevo ----------
+// Cada tarjeta muestra cuando se actualizo su dato y cuando toca la proxima revision.
+const TARJETAS = { servicios: 'estado', descargas: 'estado', salud: 'salud', amenazas: 'amenazas', diag: 'diagnostico', espacio: 'espacio', ingesta: 'ingesta' };
+let version = 0, meta = null, sondeoOk = false, ultimoSondeo = 0;
+function cadaMin(m) { return m >= 60 && m % 60 === 0 ? (m === 60 ? '1 h' : `${m / 60} h`) : `${m} min`; }
+function haceCorto(iso) {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return `hace ${Math.round(s)} s`;
+  return hace(iso);
 }
-async function cargarEspacio(forzar) {
-  try { datos.espacio = await api('/api/espacio' + (forzar ? '?forzar=1' : '')); } catch (e) { if (!caido) poner($('#espacio'), h('p', { class: 'vacio', text: 'No se pudo leer: ' + e.message })); return; }
-  renderEspacio();
+function falta(iso) {
+  if (!iso) return '';
+  const s = (new Date(iso).getTime() - Date.now()) / 1000;
+  if (s <= 1) return 'ya';
+  if (s < 60) return `en ${Math.round(s)} s`;
+  if (s < 3600) return `en ${Math.round(s / 60)} min`;
+  return `en ${nf1.format(s / 3600)} h`;
+}
+function renderMeta() {
+  if (!meta) return;
+  for (const el of document.querySelectorAll('.meta[data-tarea]')) {
+    const t = meta.tareas[el.dataset.tarea];
+    if (!t) continue;
+    const partes = el.dataset.prefijo ? [el.dataset.prefijo + ' '] : [];
+    if (t.corriendo) partes.push(h('span', { class: 'girando' }), ' revisando…');
+    else if (t.pedido) partes.push(h('span', { class: 'girando' }), ' en cola…');
+    else {
+      partes.push(t.ultimo ? `actualizado ${haceCorto(t.ultimo)}` : 'todavía sin revisar');
+      if (t.proximo) partes.push(` · próxima ${falta(t.proximo)}`);
+    }
+    if (t.error) partes.push(h('span', { class: 'meta-error', title: t.error, text: ' · falló la última revisión' }));
+    poner(el, partes);
+    el.title = t.ms != null ? `La última revisión tardó ${nf1.format(t.ms / 1000)} s` : '';
+  }
+  for (const b of document.querySelectorAll('[data-revisar]')) {
+    const ocup = b.dataset.revisar.split(',').some(k => meta.tareas[k] && (meta.tareas[k].corriendo || meta.tareas[k].pedido));
+    b.disabled = ocup || null;
+  }
+  const est = meta.tareas.estado;
+  const a = $('#actualizado');
+  poner(a, h('span', { class: 'punto ' + (sondeoOk ? 'ok vivo' : 'falla') }), sondeoOk ? ` En vivo${est && est.ultimo ? ' · estado ' + haceCorto(est.ultimo) : ''}` : ' Sin conexión con el panel');
+}
+
+async function revisar(...tareas) {
+  try { await api('/api/revisar', { method: 'POST', body: JSON.stringify({ tareas }) }); }
+  catch (e) { if (!caido) toast('error', 'No se pudo pedir la revisión', e.message); return; }
+  sondear();
+}
+// Nombres de antes: ahora piden la revision y el resultado llega con el sondeo
+const cargarEstado = () => revisar('estado');
+const cargarSalud = () => revisar('salud');
+const cargarDiag = () => revisar('diagnostico');
+const cargarAmenazas = () => revisar('amenazas');
+const cargarEspacio = () => revisar('espacio');
+
+let sondeando = false;
+async function sondear() {
+  if (sondeando || caido) return;
+  sondeando = true;
+  let r;
+  try { r = await api('/api/novedades?v=' + version); sondeoOk = true; }
+  catch { sondeoOk = false; sondeando = false; renderMeta(); return; }
+  sondeando = false;
+  ultimoSondeo = Date.now();
+  meta = r; version = r.version;
+  const d = r.datos || {};
+  if (d.estado) { datos.estado = d.estado; renderKpis(); renderServicios(); renderDescargas(); }
+  if (d.salud) { datos.salud = d.salud; renderSalud(); renderServicios(); }
+  if (d.diagnostico) { datos.diag = d.diagnostico; renderDiag(); }
+  if (d.amenazas) { datos.amenazas = d.amenazas; renderAmenazas(); }
+  if (d.espacio) {
+    // Si la lista se regenero mientras habia algo tildado, se destilda lo que dejo de ser candidato
+    const antes = datos.espacio;
+    if (antes && antes.csvFecha !== d.espacio.csvFecha && seleccion.size) {
+      const sigue = new Set(d.espacio.filas.filter(f => f.candidato).map(f => f.clave));
+      const quitados = [...seleccion].filter(k => !sigue.has(k));
+      quitados.forEach(k => seleccion.delete(k));
+      if (quitados.length) toast('info', 'La lista de candidatos se regeneró', `Se destildó ${plural(quitados.length, 'elemento que ya no es candidato', 'elementos que ya no son candidatos')}.`);
+    }
+    datos.espacio = d.espacio; renderEspacio();
+  }
+  if (d.ingesta) { datos.ingesta = d.ingesta; renderIngesta(); }
+  if (Object.keys(d).length) renderResumen();
+  renderMeta();
+}
+function ciclo() {
+  // Con la ventana minimizada se pregunta menos seguido
+  setTimeout(async () => { await sondear(); if (!caido) ciclo(); }, document.hidden ? 15000 : 2000);
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  $('#btn-actualizar').addEventListener('click', async () => { await cargarEstado(); cargarSalud(true); cargarEspacio(); });
-  $('#btn-salud').addEventListener('click', () => cargarSalud(true));
-  $('#btn-diag').addEventListener('click', () => cargarDiag(true));
-  $('#btn-amenazas').addEventListener('click', () => cargarAmenazas(true));
+  $('#btn-actualizar').addEventListener('click', () => revisar('estado', 'ingesta', 'salud', 'amenazas', 'diagnostico', 'espacio'));
+  for (const b of document.querySelectorAll('[data-revisar]')) b.addEventListener('click', () => revisar(...b.dataset.revisar.split(',')));
   $('#btn-reporte').addEventListener('click', regenerar);
+  $('#btn-mantenimiento').addEventListener('click', correrMantenimiento);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - ultimoSondeo > 3000) sondear(); });
   await cargarConfig();
-  await cargarEstado();
-  await cargarSalud();
-  await cargarAmenazas();
-  await cargarEspacio();
-  await cargarDiag();
-  setInterval(() => { if (!document.hidden && !caido) cargarEstado(); }, 10000);
-  setInterval(() => { if (!document.hidden && !caido) { cargarSalud(); cargarAmenazas(); } }, 60000);
+  await sondear();
+  ciclo();
+  // "hace N s" y "proxima en N s" avanzan solos
+  setInterval(renderMeta, 1000);
   setInterval(() => { if (!document.hidden && !caido && datos.diag) renderDiag(); }, 60000);
-  // Con la ventana minimizada no se refresca, pero se avisa que sigue abierta para que el servidor no se apague
-  setInterval(() => { if (document.hidden && !caido) fetch('/ping', { cache: 'no-store' }).catch(panelCaido); }, 30000);
 });

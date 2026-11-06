@@ -17,5 +17,13 @@
   "Reporte": {
     "DiasVisto": 60,
     "UmbralPct": 80
+  },
+  "Panel": {
+    "Puerto": 8099,
+    "MinutosSalud": 5,
+    "MinutosDiagnostico": 15,
+    "MinutosEspacio": 30,
+    "MinutosReporte": 60,
+    "Avisos": true
   }
 }

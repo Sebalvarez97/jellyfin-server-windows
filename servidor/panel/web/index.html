@@ -14,13 +14,13 @@
     <div class="logo" aria-hidden="true"></div>
     <div>
       <h1>Servidor de medios</h1>
-      <p class="sub">Panel local · solo en esta PC (127.0.0.1)</p>
+      <p class="sub">Panel local · solo en esta PC (127.0.0.1) · siempre activo, revisa solo en segundo plano</p>
     </div>
   </div>
   <div class="barra-der">
     <span id="resumen" class="pill pill-neutro">Cargando…</span>
     <span id="actualizado" class="tenue"></span>
-    <button id="btn-actualizar" class="btn">Actualizar</button>
+    <button id="btn-actualizar" class="btn" title="Vuelve a revisar todas las tarjetas ya">Revisar todo</button>
   </div>
 </header>
 
@@ -31,15 +31,16 @@
   <div class="grilla">
     <section class="tarjeta">
       <header class="tarjeta-cab">
-        <div><h2>Servicios</h2><p class="tenue">Si algo está caído, arrancalo o reinicialo desde acá.</p></div>
+        <div><h2>Servicios</h2><p class="tenue">Si algo está caído, arrancalo o reinicialo desde acá.</p><p class="meta" data-tarea="estado"></p></div>
+        <button class="btn btn-chico" data-revisar="estado">Revisar ahora</button>
       </header>
       <div id="servicios" class="cuerpo"><p class="cargando">Leyendo servicios…</p></div>
     </section>
 
     <section class="tarjeta">
       <header class="tarjeta-cab">
-        <div><h2>Avisos de salud</h2><p class="tenue" id="salud-nota">Lo que reporta cada app.</p></div>
-        <button id="btn-salud" class="btn btn-chico">Revisar ahora</button>
+        <div><h2>Avisos de salud</h2><p class="tenue" id="salud-nota">Lo que reporta cada app.</p><p class="meta" data-tarea="salud"></p></div>
+        <button id="btn-salud" class="btn btn-chico" data-revisar="salud">Revisar ahora</button>
       </header>
       <div id="salud" class="cuerpo"><p class="cargando">Preguntando a cada app…</p></div>
     </section>
@@ -47,32 +48,49 @@
 
   <section class="tarjeta">
     <header class="tarjeta-cab">
-      <div><h2>Descargas en curso</h2><p class="tenue" id="descargas-nota"></p></div>
-      <a class="btn btn-chico" id="abrir-qbit" href="#" target="_blank" rel="noopener" hidden>Abrir qBittorrent</a>
+      <div><h2>Descargas en curso</h2><p class="tenue" id="descargas-nota"></p><p class="meta" data-tarea="estado"></p></div>
+      <div class="acciones">
+        <button class="btn btn-chico" data-revisar="estado">Revisar ahora</button>
+        <a class="btn btn-chico" id="abrir-qbit" href="#" target="_blank" rel="noopener" hidden>Abrir qBittorrent</a>
+      </div>
     </header>
     <div id="descargas" class="cuerpo"><p class="cargando">Leyendo qBittorrent…</p></div>
   </section>
 
   <section class="tarjeta" id="sec-amenazas">
     <header class="tarjeta-cab">
-      <div><h2>Amenazas</h2><p class="tenue" id="amenazas-nota">Descargas falsas o con archivos peligrosos.</p></div>
-      <button id="btn-amenazas" class="btn btn-chico">Revisar ahora</button>
+      <div><h2>Amenazas</h2><p class="tenue" id="amenazas-nota">Descargas falsas o con archivos peligrosos.</p><p class="meta" data-tarea="amenazas"></p></div>
+      <button id="btn-amenazas" class="btn btn-chico" data-revisar="amenazas">Revisar ahora</button>
     </header>
     <div id="amenazas" class="cuerpo"><p class="cargando">Revisando los archivos de cada descarga…</p></div>
   </section>
 
+  <section class="tarjeta" id="sec-ingesta">
+    <header class="tarjeta-cab">
+      <div><h2>Ingesta</h2><p class="tenue">Lo que se importa solo desde la carpeta "input".</p><p class="meta" data-tarea="ingesta"></p></div>
+      <button class="btn btn-chico" data-revisar="ingesta">Revisar ahora</button>
+    </header>
+    <div id="ingesta" class="cuerpo"><p class="cargando">Leyendo el estado de la ingesta…</p></div>
+  </section>
+
   <section class="tarjeta">
     <header class="tarjeta-cab">
-      <div><h2>Diagnóstico</h2><p class="tenue">Problemas que ya tuvimos y pueden volver a pasar. <span id="diag-nota"></span></p></div>
-      <button id="btn-diag" class="btn btn-chico">Volver a revisar</button>
+      <div><h2>Diagnóstico</h2><p class="tenue">Problemas que ya tuvimos y pueden volver a pasar. <span id="diag-nota"></span></p><p class="meta" data-tarea="diagnostico"></p></div>
+      <div class="acciones">
+        <button id="btn-diag" class="btn btn-chico" data-revisar="diagnostico">Revisar ahora</button>
+        <button id="btn-mantenimiento" class="btn btn-chico" title="Revisa y repara como la tarea SYSTEM del arranque (pide permiso de administrador)">Correr mantenimiento</button>
+      </div>
     </header>
     <div id="diag" class="cuerpo"><p class="cargando">Revisando… tarda unos segundos.</p></div>
   </section>
 
   <section class="tarjeta">
     <header class="tarjeta-cab">
-      <div><h2>Espacio y candidatos a borrar</h2><p class="tenue" id="espacio-nota"></p></div>
-      <button id="btn-reporte" class="btn btn-chico">Regenerar lista</button>
+      <div><h2>Espacio y candidatos a borrar</h2><p class="tenue" id="espacio-nota"></p><p class="meta" data-tarea="espacio"></p><p class="meta" data-tarea="reporte" data-prefijo="Lista de candidatos:"></p></div>
+      <div class="acciones">
+        <button class="btn btn-chico" data-revisar="espacio">Revisar ahora</button>
+        <button id="btn-reporte" class="btn btn-chico">Regenerar lista</button>
+      </div>
     </header>
     <div id="espacio" class="cuerpo"><p class="cargando">Midiendo carpetas…</p></div>
   </section>
@@ -96,8 +114,8 @@
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <div id="caido" class="caido" hidden>
   <div>
-    <h2>El panel se cerró</h2>
-    <p>Abrilo de nuevo con <b id="caido-bat">Panel-Media.bat</b>.</p>
+    <h2>El panel se cerró o se reinició</h2>
+    <p>Abrilo de nuevo desde el ícono de la bandeja (al lado del reloj), el acceso directo o <b id="caido-bat">Panel-Media.bat</b>.</p>
   </div>
 </div>
 </body>
