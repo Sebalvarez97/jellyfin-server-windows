@@ -506,12 +506,25 @@ function Get-Diagnostico {
   }
 
   Chequeo 'puertos' {
-    $esc = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)
+    # Se prueba conectando, no leyendo la tabla de puertos: sin administrador esa tabla sale incompleta
+    # (faltaban puertos que si respondian). Escucha = acepta en 127.0.0.1; expuesto = tambien acepta en una IP de la red.
+    function Test-Conecta([string]$ip, [int]$puerto) {
+      $dir = [System.Net.IPAddress]::Parse($ip)
+      $c = New-Object System.Net.Sockets.TcpClient($dir.AddressFamily)
+      try { $a = $c.BeginConnect($dir, $puerto, $null, $null); ($a.AsyncWaitHandle.WaitOne(700) -and $c.Connected) }
+      catch { $false } finally { $c.Close() }
+    }
+    $ipsRed = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+      Where-Object { $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -ne 'Loopback' } |
+      ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
+      Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and -not $_.Address.ToString().StartsWith('169.254.') } |
+      ForEach-Object { $_.Address.ToString() } | Select-Object -Unique)
     $expuestos = @(); $sinEscuchar = @()
     foreach ($p in $PuertosLocales) {
-      $e = @($esc | Where-Object LocalPort -eq $p.P)
-      if (-not $e) { $sinEscuchar += $p.App; continue }
-      foreach ($x in $e) { if ($x.LocalAddress -notin '127.0.0.1', '::1') { $expuestos += [ordered]@{ app = $p.App; puerto = $p.P; direccion = $x.LocalAddress } } }
+      if (-not $p.P) { continue }
+      $redes = @($ipsRed | Where-Object { Test-Conecta $_ $p.P })
+      foreach ($ip in $redes) { $expuestos += [ordered]@{ app = $p.App; puerto = $p.P; direccion = $ip } }
+      if (-not $redes -and -not (Test-Conecta '127.0.0.1' $p.P) -and -not (Test-Conecta '::1' $p.P)) { $sinEscuchar += $p.App }
     }
     $(if ($expuestos) { 'falla' } elseif ($sinEscuchar) { 'aviso' } else { 'ok' }), @{ expuestos = $expuestos; sinEscuchar = $sinEscuchar }
   }
