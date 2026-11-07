@@ -102,7 +102,7 @@ function Api([string]$app, [string]$ruta, [string]$metodo = 'GET', $cuerpo = $nu
   $url = "http://127.0.0.1:$puerto/api/v3/$ruta"
   $arg = @{ Uri = $url; Method = $metodo; Headers = @{ 'X-Api-Key' = (Get-Clave $app) }; TimeoutSec = $segs; UseBasicParsing = $true }
   if ($null -ne $cuerpo) {
-    $arg.Body = [Text.Encoding]::UTF8.GetBytes(($cuerpo | ConvertTo-Json -Depth 12 -Compress))
+    $arg.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $cuerpo -Depth 12 -Compress))
     $arg.ContentType = 'application/json; charset=utf-8'
   }
   try { Invoke-RestMethod @arg }
@@ -115,6 +115,26 @@ function Api([string]$app, [string]$ruta, [string]$metodo = 'GET', $cuerpo = $nu
 }
 function ApiLista([string]$app, [string]$ruta) { , @(Api $app $ruta | ForEach-Object { $_ }) }
 function Q([string]$t) { [uri]::EscapeDataString($t) }
+
+# Id explicito en el nombre, con la convencion de Jellyfin/Sonarr/Radarr: "Serie [tvdbid-157521]",
+# "Peli (2019) [tmdbid-123]", "[imdbid-tt0063350]" (tambien {tvdb-123}). Con el id no hay que adivinar.
+$ReIds = @{
+  tvdb = '(?i)[\[{(]\s*tvdb(?:id)?\s*[-:= ]\s*(\d{1,9})\s*[\]})]'
+  tmdb = '(?i)[\[{(]\s*tmdb(?:id)?\s*[-:= ]\s*(\d{1,9})\s*[\]})]'
+  imdb = '(?i)[\[{(]\s*imdb(?:id)?\s*[-:= ]\s*(tt\d{5,10})\s*[\]})]'
+}
+function Get-IdNombre([string]$texto, [string]$tipo) {
+  $mt = [regex]::Match([string]$texto, $ReIds[$tipo])
+  $(if ($mt.Success) { $mt.Groups[1].Value } else { '' })
+}
+# Busca el id en el nombre de la entrada y en las carpetas/archivos de sus videos
+function Get-IdEntrada([string]$nombreEntrada, $videos, [string]$tipo) {
+  foreach ($texto in @($nombreEntrada) + @($videos | ForEach-Object { $_.Rel })) {
+    $valor = Get-IdNombre $texto $tipo
+    if ($valor) { return $valor }
+  }
+  ''
+}
 
 # Nombre libre dentro de una carpeta: "x", "x (2)", "x (3)"...
 function Get-Libre([string]$dir, [string]$nombre) {
@@ -321,6 +341,8 @@ function Es-Extra($a) {
 }
 
 function Parece-Episodio([string]$nombreEntrada, $video) {
+  if (Get-IdEntrada $nombreEntrada @($video) 'tvdb') { return $true }
+  if ((Get-IdEntrada $nombreEntrada @($video) 'tmdb') -or (Get-IdEntrada $nombreEntrada @($video) 'imdb')) { return $false }
   if ($video.Rel -match $ReEpisodio -or $nombreEntrada -match $ReEpisodio) { return $true }
   # Anime y otros con numeracion absoluta: Sonarr reconoce una serie que ya tenes y Radarr no reconoce una pelicula
   $base = [IO.Path]::GetFileNameWithoutExtension($video.Nombre)
@@ -335,6 +357,18 @@ function Parece-Episodio([string]$nombreEntrada, $video) {
 # Pelicula: devuelve @{ Ok; Movie (de Radarr, puede no tener id); Motivo }
 function Buscar-Pelicula([string]$nombreEntrada, $video, [bool]$esCarpeta) {
   $script:UltimoMotivo = ''
+  # Con [tmdbid-N] o [imdbid-ttN] en el nombre se usa ese id y no se busca por titulo
+  $idTmdb = Get-IdEntrada $nombreEntrada @($video) 'tmdb'
+  $idImdb = Get-IdEntrada $nombreEntrada @($video) 'imdb'
+  if ($idTmdb -or $idImdb) {
+    $etiqueta = $(if ($idTmdb) { "tmdbid-$idTmdb" } else { "imdbid-$idImdb" })
+    try { $mv = Api 'radarr' $(if ($idTmdb) { "movie/lookup/tmdb?tmdbId=$idTmdb" } else { "movie/lookup/imdb?imdbId=$idImdb" }) }
+    catch { return @{ Ok = $false; Motivo = "no encontre en TMDB una pelicula con [$etiqueta]: revisa el id del nombre ($($_.Exception.Message))" } }
+    $mv = @($mv | ForEach-Object { $_ }) | Where-Object { $_.tmdbId } | Select-Object -First 1
+    if (-not $mv) { return @{ Ok = $false; Motivo = "no encontre en TMDB una pelicula con [$etiqueta]: revisa el id del nombre" } }
+    $enBib = (ApiLista 'radarr' "movie?tmdbId=$($mv.tmdbId)") | Where-Object { [int]$_.tmdbId -eq [int]$mv.tmdbId } | Select-Object -First 1
+    return @{ Ok = $true; Movie = $(if ($enBib) { $enBib } else { $mv }); PorId = $true }
+  }
   $nombres = @()
   if ($esCarpeta) { $nombres += $nombreEntrada }
   $nombres += [IO.Path]::GetFileNameWithoutExtension($video.Nombre)
@@ -357,8 +391,10 @@ function Buscar-Pelicula([string]$nombreEntrada, $video, [bool]$esCarpeta) {
       })
     foreach ($m in $ok) { $encontradas[$(if ($m.id) { "id:$($m.id)" } else { "tmdb:$($m.tmdbId)" })] = $m }
     if (-not $ok.Count) {
-      $parecidas = @($cand | Select-Object -First 3 | ForEach-Object { '{0} ({1})' -f $_.title, $_.year }) -join ', '
-      $script:UltimoMotivo = "no encontre en TMDB una pelicula '$($info.primaryMovieTitle)' de $($info.year)$(if ($parecidas) { " (parecidas: $parecidas)" })"
+      $parecidas = @($cand | Select-Object -First 3 | ForEach-Object { '{0} ({1}) tmdb {2}' -f $_.title, $_.year, $_.tmdbId }) -join ', '
+      $top = @($cand) | Select-Object -First 1
+      $script:UltimoMotivo = "no encontre en TMDB una pelicula '$($info.primaryMovieTitle)' de $($info.year)$(if ($parecidas) { " (parecidas: $parecidas)" })" +
+        $(if ($top) { ". Si es '$($top.title) ($($top.year))', agregale [tmdbid-$($top.tmdbId)] al nombre de la carpeta (por ejemplo '$($info.primaryMovieTitle) ($($info.year)) [tmdbid-$($top.tmdbId)]') y volve a moverla a input" } else { '' })
     }
   }
   # La de la biblioteca y la de TMDB pueden ser la misma
@@ -375,6 +411,14 @@ function Buscar-Pelicula([string]$nombreEntrada, $video, [bool]$esCarpeta) {
 
 # Serie: devuelve @{ Ok; Series; Motivo }
 function Buscar-Serie([string]$nombreEntrada, $videos, [bool]$esCarpeta) {
+  # Con [tvdbid-N] en el nombre se usa ese id y no se busca por titulo (series con titulo en otro idioma en TVDB)
+  $idTvdb = Get-IdEntrada $nombreEntrada $videos 'tvdb'
+  if ($idTvdb) {
+    $sr = (ApiLista 'sonarr' "series?tvdbId=$idTvdb") | Where-Object { [string]$_.tvdbId -eq $idTvdb } | Select-Object -First 1
+    if (-not $sr) { $sr = (ApiLista 'sonarr' "series/lookup?term=$(Q "tvdb:$idTvdb")") | Where-Object { [string]$_.tvdbId -eq $idTvdb } | Select-Object -First 1 }
+    if (-not $sr) { return @{ Ok = $false; Motivo = "no encontre en TVDB una serie con [tvdbid-$idTvdb]: revisa el id del nombre" } }
+    return @{ Ok = $true; Series = $sr; PorId = $true }
+  }
   $series = @{}
   $sinSerie = @(); $sinLeer = @()
   foreach ($v in $videos) {
@@ -409,8 +453,10 @@ function Buscar-Serie([string]$nombreEntrada, $videos, [bool]$esCarpeta) {
   if ($ok.Count -gt 1) {
     return @{ Ok = $false; Motivo = "'$titulo' coincide con varias series: " + (($ok | ForEach-Object { '{0} ({1}) tvdb {2}' -f $_.title, $_.year, $_.tvdbId }) -join '; ') + '. Agrega el anio al nombre, por ejemplo "Serie (2024) S01E01"' }
   }
-  $parecidas = @($cand | Select-Object -First 3 | ForEach-Object { '{0} ({1})' -f $_.title, $_.year }) -join ', '
-  @{ Ok = $false; Motivo = "no encontre en TVDB una serie '$titulo'$(if ($anio) { " de $anio" })$(if ($parecidas) { " (parecidas: $parecidas)" })" }
+  $parecidas = @($cand | Select-Object -First 3 | ForEach-Object { '{0} ({1}) tvdb {2}' -f $_.title, $_.year, $_.tvdbId }) -join ', '
+  $top = @($cand) | Select-Object -First 1
+  $sugerencia = $(if ($top) { ". Si es '$($top.title) ($($top.year))', junta los episodios en una carpeta '$titulo [tvdbid-$($top.tvdbId)]' y volve a moverla a input" } else { '' })
+  @{ Ok = $false; Motivo = "no encontre en TVDB una serie '$titulo'$(if ($anio) { " de $anio" })$(if ($parecidas) { " (parecidas: $parecidas)" })$sugerencia" }
 }
 
 function Esperar-Comando([string]$app, $cmd, [int]$segundos = 900) {
@@ -482,6 +528,23 @@ function Importar-Pelicula([string]$nombre, [string]$ruta, $video, [bool]$esCarp
   $items = ApiLista 'radarr' "manualimport?folder=$(Q $video.Ruta)&filterExistingFiles=false"
   $it = $items | Where-Object { $_.path -eq $video.Ruta } | Select-Object -First 1
   if (-not $it) { return @{ Resultado = 'revisar'; Detalle = 'Radarr no reconocio el archivo como video importable'; Extra = $extra } }
+  if (-not $it.movie -and $b.PorId) {
+    # Radarr no reconoce el titulo, pero el [tmdbid]/[imdbid] del nombre dice que pelicula es. Radarr necesita leer
+    # titulo y anio del nombre, asi que el video (y sus subtitulos) se renombra dentro de input: "Titulo (Anio) <nombre original>"
+    $limpio = ('{0} ({1})' -f $m.title, $m.year) -replace '[\\/:*?"<>|]', ''
+    $baseVieja = [IO.Path]::GetFileNameWithoutExtension($video.Nombre)
+    $baseNueva = "$limpio $baseVieja"
+    $dirVideo = Split-Path -Parent $video.Ruta
+    foreach ($f in @(Get-ChildItem -LiteralPath $dirVideo -File | Where-Object { $_.FullName -eq $video.Ruta -or ($_.Extension.ToLowerInvariant() -in $ExtSub -and $_.Name.StartsWith($baseVieja + '.', [StringComparison]::OrdinalIgnoreCase)) })) {
+      [IO.File]::Move($f.FullName, (Join-Path $dirVideo ($baseNueva + $f.Name.Substring($baseVieja.Length))))
+    }
+    $video.Ruta = Join-Path $dirVideo ($baseNueva + $video.Ext)
+    $video.Nombre = Split-Path -Leaf $video.Ruta
+    Log "Renombrado para Radarr: $baseVieja -> $baseNueva"
+    $items = ApiLista 'radarr' "manualimport?folder=$(Q $video.Ruta)&filterExistingFiles=false"
+    $it = $items | Where-Object { $_.path -eq $video.Ruta } | Select-Object -First 1
+    if (-not $it -or -not $it.movie) { return @{ Resultado = 'revisar'; Detalle = "Radarr no acepto el archivo como $($m.title) ($($m.year)) ni renombrado"; Extra = $extra } }
+  }
   if ($it.movie -and [int]$it.movie.id -ne [int]$m.id) { return @{ Resultado = 'revisar'; Detalle = "Radarr lo asocia a otra pelicula ($($it.movie.title) $($it.movie.year)) que la identificada ($($m.title) $($m.year))"; Extra = $extra } }
   $rech = @($it.rejections | ForEach-Object { $_.reason } | Where-Object { $_ })
   if ($rech.Count) { return @{ Resultado = 'revisar'; Detalle = 'Radarr lo rechazo: ' + ($rech -join '; '); Extra = $extra } }
@@ -498,6 +561,27 @@ function Importar-Pelicula([string]$nombre, [string]$ruta, $video, [bool]$esCarp
   }
   $extra.archivos = @([ordered]@{ origen = $video.Rel; destino = $m2.movieFile.path })
   @{ Resultado = 'importado'; Detalle = "-> $($m2.movieFile.path)"; Extra = $extra }
+}
+
+# Episodios de la serie que corresponden a un video, por el SxxEyy (o numero absoluto) de su nombre o de su carpeta
+function Get-EpisodiosPorNumero($v, $todos) {
+  foreach ($n in @([IO.Path]::GetFileNameWithoutExtension($v.Nombre), (Split-Path -Leaf (Split-Path -Parent $v.Ruta)))) {
+    $pe = (Api 'sonarr' "parse?title=$(Q $n)").parsedEpisodeInfo
+    if (-not $pe) { continue }
+    $nums = @($pe.episodeNumbers | ForEach-Object { [int]$_ })
+    if ($nums.Count -and $null -ne $pe.seasonNumber) {
+      $r = @($todos | Where-Object { [int]$_.seasonNumber -eq [int]$pe.seasonNumber -and [int]$_.episodeNumber -in $nums })
+      if ($r.Count -eq $nums.Count) { return , $r }
+      return , @()
+    }
+    $abs = @($pe.absoluteEpisodeNumbers | ForEach-Object { [int]$_ })
+    if ($abs.Count) {
+      $r = @($todos | Where-Object { $_.absoluteEpisodeNumber -and [int]$_.absoluteEpisodeNumber -in $abs })
+      if ($r.Count -eq $abs.Count) { return , $r }
+      return , @()
+    }
+  }
+  , @()
 }
 
 function Importar-Serie([string]$nombre, [string]$ruta, $videos, [bool]$esCarpeta) {
@@ -517,10 +601,26 @@ function Importar-Serie([string]$nombre, [string]$ruta, $videos, [bool]$esCarpet
   $items = ApiLista 'sonarr' "manualimport?folder=$(Q $ruta)&filterExistingFiles=false"
   $porRuta = @{}
   foreach ($it in $items) { $porRuta[$it.path] = $it }
+  $todos = $null
   $aImportar = @(); $problemas = @(); $episodios = @()
   foreach ($v in $videos) {
     $it = $porRuta[$v.Ruta]
     if (-not $it) { $problemas += "$($v.Nombre): Sonarr no lo reconocio como episodio"; continue }
+    if (-not $it.series -and $b.PorId) {
+      # Sonarr no reconoce el titulo, pero el [tvdbid] del nombre dice que serie es: se le indica la serie
+      # y el episodio (por el SxxEyy del nombre) y Sonarr vuelve a evaluar el archivo con eso
+      if ($null -eq $todos) { $todos = ApiLista 'sonarr' "episode?seriesId=$($s.id)" }
+      $epsNum = @(Get-EpisodiosPorNumero $v $todos)
+      if (-not $epsNum.Count) { $problemas += "$($v.Nombre): no pude saber que episodio es (o no existe en TVDB para $($s.title))"; continue }
+      try {
+        $re = Api 'sonarr' 'manualimport' 'POST' @([ordered]@{ id = $it.id; path = $it.path; seriesId = $s.id; seasonNumber = $epsNum[0].seasonNumber
+            episodeIds = @($epsNum | ForEach-Object { [int]$_.id }); quality = $it.quality; languages = @($it.languages | ForEach-Object { $_ })
+            releaseGroup = $it.releaseGroup; indexerFlags = [int]$it.indexerFlags; releaseType = $it.releaseType; downloadId = '' })
+      }
+      catch { $problemas += "$($v.Nombre): Sonarr no acepto asociarlo a $($s.title) ($($_.Exception.Message))"; continue }
+      $it2 = @($re | ForEach-Object { $_ }) | Select-Object -First 1
+      if ($it2) { $it = $it2 }
+    }
     if (-not $it.series -or [int]$it.series.id -ne [int]$s.id) { $problemas += "$($v.Nombre): Sonarr no lo asocia a $($s.title)$(if ($it.series) { " sino a $($it.series.title)" })"; continue }
     $eps = @($it.episodes | ForEach-Object { $_ })
     $rech = @($it.rejections | ForEach-Object { $_.reason } | Where-Object { $_ })

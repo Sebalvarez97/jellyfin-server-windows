@@ -40,6 +40,7 @@ Pegás la carpeta o el archivo **tal cual lo bajaste** en `<Raiz>\input` (por ej
   - Películas: perfil *Mejor disponible*, sin monitorear y sin buscar.
   - Series: perfil *HD-1080p*. La serie queda **sin seguir**: solo se importa lo que pegaste. Si después la querés seguir, pedila por Seerr o marcala en Sonarr.
   - Si el nombre coincide con más de un título (por ejemplo *Shōgun* de 1980 y de 2024) o falta el año, va a `_revisar`.
+  - Si el nombre trae el id, como `[tvdbid-157521]`, `[tmdbid-10331]` o `[imdbid-tt0063350]` (la convención de Jellyfin), usa ese título sin buscar por nombre. Para películas, si Radarr no puede leer el nombre, antes de importar le antepone `Título (Año)` al archivo dentro de `input`.
 - **Series protegidas:** las que figuran en `Ingesta.SeriesProtegidas` nunca se importan solas. Hoy está *Los Simuladores* (TVDB 81045), porque su título en TVDB está en inglés y no se tiene que renombrar.
 - **Descargas a medias:** si una entrada tiene archivos `.!qB`, `.part` o `.crdownload`, o un video está en uso, espera.
 
@@ -49,7 +50,7 @@ Pegás la carpeta o el archivo **tal cual lo bajaste** en `<Raiz>\input` (por ej
 |---|---|
 | *no tiene el año* / *no pudo sacar título y año* | Renombrá la carpeta como `Título (Año)`, por ejemplo `Volver al futuro (1985)` |
 | *coincide con varias series* | Agregá el año: `Shogun (2024) S01E01` |
-| *no encontré en TMDB/TVDB* | Revisá cómo está escrito el título o agregalo a mano en Radarr/Sonarr |
+| *no encontré en TMDB/TVDB* | Suele pasar con títulos en otro idioma: TVDB tiene *Yo soy Betty, la fea* como *I Am Betty, the Ugly One*. El motivo sugiere el id de la más parecida: agregalo al nombre de la carpeta, por ejemplo `Yo soy Betty la fea [tvdbid-157521]` (series) o `Noche de los muertos vivientes (1968) [tmdbid-10331]` (películas; también vale `[imdbid-tt0063350]`). Con el id no busca por título |
 | *ya está en la biblioteca* | Si el nuevo es mejor: Radarr/Sonarr → Importación manual. Si no, borralo |
 | *no se reconoce como episodio* | Renombrá el archivo con el formato `Serie S01E02` |
 | *venía junto con archivos peligrosos* | No lo importes: es casi seguro un release falso |
