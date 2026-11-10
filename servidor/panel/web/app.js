@@ -151,7 +151,9 @@ const MENSAJES = {
   'ocupado': 'Ya hay un borrado o una regeneración de la lista en curso.',
   'no-aplica': 'Esa acción no corresponde para esto.',
   'cuenta': 'Windows no dejó cambiar la cuenta del servicio.',
-  'no-es-amenaza': 'Ese torrent ya no figura como amenaza (puede que ya se haya quitado). Se recargó la lista.'
+  'no-es-amenaza': 'Ese torrent ya no figura como amenaza (puede que ya se haya quitado). Se recargó la lista.',
+  'ingesta-no-esta': 'Ya no está en esa carpeta (quizás lo moviste a mano). La lista se actualiza en el próximo barrido de la ingesta.',
+  'cancelado': 'Se canceló: no se borró nada.'
 };
 async function ejecutar(clave, cuerpo, titulo, { alTerminar, mostrarSalida = false } = {}) {
   ocupados.add(clave);
@@ -836,11 +838,12 @@ function renderAmenazas() {
     cuerpo.push(h('div', { class: 'lista' }, a.defender.map(d => h('div', { class: 'aviso-item' }, h('span', { class: 'punto falla' }),
       h('div', {}, h('div', { class: 'titulo', text: d.amenaza || 'Amenaza' }), h('div', { class: 'det', text: `${d.ruta} · ${fecha(d.fecha)}${d.accion === 'True' ? ' · Defender ya actuó' : ''}` })), h('span')))));
   }
-  const ingC = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos ? arr(datos.ingesta.datos.cuarentena) : [];
+  const ingC = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos ? visiblesIng('cuarentena', arr(datos.ingesta.datos.cuarentena)) : [];
   if (ingC.length) {
     cuerpo.push(h('div', { class: 'subtitulo', text: 'En la cuarentena de la ingesta (carpeta input)' }));
     cuerpo.push(h('div', { class: 'lista' }, ingC.slice(0, 10).map(c => itemIngesta('falla', c.nombre,
-      [c.motivo, 'ya neutralizado: renombrado a .bloqueado y sin permiso de ejecución', c.ruta].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : ''))));
+      [c.motivo, 'ya neutralizado: renombrado a .bloqueado y sin permiso de ejecución', c.ruta].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : '',
+      botonesIng('cuarentena', c)))));
   }
   if (!cuerpo.length) cuerpo.push(h('div', { class: 'todo-ok' }, h('span', { class: 'punto ok' }), 'No hay descargas sospechosas ni archivos peligrosos.'));
   cuerpo.push(h('p', { class: 'tenue chico', style: { marginTop: '10px' }, text: `Se revisan los archivos de cada torrent de Radarr y Sonarr (${a.extensiones.map(x => '.' + x).join(' ')}), la carpeta ${cfg.carpetas.descargas} y lo que detectó Windows Defender dentro de la carpeta del servidor.` }));
@@ -883,7 +886,7 @@ function renderResumen() {
   if (s) { avisos += s.items.filter(i => i.nivel === 'warning' || i.nivel === 'error').length + s.cola.length + s.caidas.length; }
   if (dg) { fallas += dg.chequeos.filter(c => c.estado === 'falla' || c.estado === 'error').length; avisos += dg.chequeos.filter(c => c.estado === 'aviso').length; }
   const ing = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos;
-  if (ing) { fallas += arr(ing.cuarentena).length; avisos += arr(ing.revisar).length; }
+  if (ing) { fallas += visiblesIng('cuarentena', arr(ing.cuarentena)).length; avisos += visiblesIng('revisar', arr(ing.revisar)).length; }
   const p = $('#resumen');
   if (fallas) { p.className = 'pill pill-falla'; p.textContent = `${plural(fallas, 'problema', 'problemas')}${avisos ? ' · ' + plural(avisos, 'aviso', 'avisos') : ''}`; }
   else if (avisos) { p.className = 'pill pill-aviso'; p.textContent = `Funciona · ${plural(avisos, 'aviso', 'avisos')}`; }
@@ -898,10 +901,76 @@ const RESULTADO_INGESTA = {
 };
 const textoValor = v => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 const arr = v => Array.isArray(v) ? v : (v == null ? [] : [v]);
-function itemIngesta(nivel, titulo, det, der) {
+function itemIngesta(nivel, titulo, det, der, botones) {
   return h('div', { class: 'aviso-item' }, h('span', { class: 'punto ' + nivel }),
-    h('div', {}, h('div', { class: 'titulo', text: textoValor(titulo) || '(sin nombre)' }), det ? h('div', { class: 'det', text: det }) : null),
+    h('div', {}, h('div', { class: 'titulo', text: textoValor(titulo) || '(sin nombre)' }), det ? h('div', { class: 'det', text: det }) : null,
+      botones && botones.length ? h('div', { class: 'ing-acciones' }, botones) : null),
     h('span', { class: 'tenue chico', text: der || '' }));
+}
+
+// Acciones sobre lo que dejó la ingesta en _revisar y _cuarentena. Se manda solo el nombre de la entrada:
+// el panel arma la ruta y verifica que esté directamente en esa carpeta. De la cuarentena nunca se abre nada.
+// La ingesta relee las carpetas en cada barrido; mientras tanto, lo que ya se movió o borró queda oculto.
+const hoja = r => String(r || '').split(/[\\/]/).pop();
+const nombreIng = x => hoja(x.ruta) || textoValor(x.nombre);
+const ocultosIng = new Map();   // 'zona|nombre' -> "generado" del estado de la ingesta cuando se actuó
+function visiblesIng(zona, lista) {
+  const gen = datos.ingesta && datos.ingesta.datos ? datos.ingesta.datos.generado : null;
+  for (const [k, g] of ocultosIng) if (g !== gen) ocultosIng.delete(k);
+  return lista.filter(x => !ocultosIng.has(`${zona}|${nombreIng(x)}`));
+}
+function botonesIng(zona, x) {
+  const nombre = nombreIng(x);
+  const ocupado = ocupados.has(`ing:${zona}|${nombre}`);
+  const b = (op, texto, peligro) => h('button', { class: 'btn btn-chico' + (peligro ? ' btn-peligro' : ''), text: texto, disabled: ocupado || null, onclick: () => accionIngesta(op, zona, nombre) });
+  return [b('abrir', 'Abrir carpeta'),
+    zona === 'revisar' ? b('motivo', 'Ver motivo') : null,
+    zona === 'revisar' ? b('reintentar', 'Reintentar') : null,
+    b('borrar', ocupado ? 'Un momento…' : 'Borrar', true)].filter(Boolean);
+}
+const TITULO_ING = { abrir: 'Abrir carpeta', motivo: 'Motivo', reintentar: 'Reintentar la importación', borrar: 'Mandar a la Papelera' };
+async function accionIngesta(op, zona, nombre) {
+  const carpetaIn = hoja(cfg.panel && cfg.panel.carpetaIngesta) || 'input';
+  if (op === 'reintentar' && !await confirmar({
+    titulo: TITULO_ING[op], boton: 'Reintentar',
+    cuerpo: h('div', {},
+      h('p', { class: 'recorte', text: nombre, title: nombre }),
+      h('p', { text: `Vuelve a la carpeta ${carpetaIn} y su MOTIVO.txt va a la Papelera. La ingesta lo procesa sola en 1 o 2 minutos.` }),
+      h('p', { class: 'tenue chico', text: 'Si antes no le corregiste nada (por ejemplo, el nombre o el [tvdbid-N] que sugiere el motivo), vuelve a "Para revisar a mano" con el mismo motivo. No se pierde nada.' }))
+  })) return;
+  if (op === 'borrar' && !await confirmar({
+    titulo: TITULO_ING[op], boton: 'Mandar a la Papelera', peligro: true,
+    cuerpo: h('div', {},
+      h('p', { class: 'recorte', text: nombre, title: nombre }),
+      h('p', { text: zona === 'cuarentena'
+        ? 'Se manda la carpeta entera de la cuarentena (los archivos .bloqueado y su MOTIVO.txt) a la Papelera de reciclaje.'
+        : 'Se manda a la Papelera de reciclaje, junto con su MOTIVO.txt.' }),
+      h('p', { class: 'tenue chico', text: 'Se puede recuperar desde la Papelera hasta que la vacíes. Si un video es un hardlink de Descargas, solo se va este nombre: el torrent no se toca. Si algo no entra en la Papelera, Windows pregunta antes de borrarlo para siempre.' }))
+  })) return;
+  const clave = `ing:${zona}|${nombre}`;
+  const gen = datos.ingesta && datos.ingesta.datos ? datos.ingesta.datos.generado : null;
+  const ocultar = () => ocultosIng.set(`${zona}|${nombre}`, gen);
+  ocupados.add(clave); renderIngesta(); renderAmenazas();
+  try {
+    const r = await accion({ tipo: 'ingesta', op, zona, nombre });
+    if (!r.ok) {
+      if (r.codigo === 'ingesta-no-esta') ocultar();
+      toast(r.codigo === 'cancelado' ? 'info' : 'error', TITULO_ING[op], MENSAJES[r.codigo] || r.mensaje || 'No se pudo.');
+    } else if (op === 'motivo') {
+      mostrar(`Motivo: ${nombre}`, h('div', {},
+        r.grande ? h('p', { text: 'El MOTIVO.txt pesa más de 256 KB: abrilo desde la carpeta.' })
+          : h('pre', { text: r.texto || '(No hay MOTIVO.txt para esta entrada.)' }),
+        r.archivo ? h('p', { class: 'tenue chico', text: r.archivo }) : null));
+    } else if (op === 'reintentar') {
+      ocultar();
+      toast('ok', TITULO_ING[op], `Volvió a ${carpetaIn} como "${hoja(r.destino)}". La ingesta lo toma en 1 o 2 minutos.` +
+        (r.motivoQuedo ? ' El MOTIVO.txt no se pudo mandar a la Papelera: quedó en _revisar.' : ''));
+    } else if (op === 'borrar') {
+      ocultar();
+      toast('ok', TITULO_ING[op], 'Listo: está en la Papelera de reciclaje.');
+    } else toast('ok', TITULO_ING[op], 'Se abrió el Explorador con la entrada seleccionada.');
+  } catch (e) { toast('error', TITULO_ING[op], e.message); }
+  ocupados.delete(clave); renderIngesta(); renderAmenazas(); renderResumen();
 }
 function bloqueIngesta(titulo, items, fila, max = 10) {
   if (!items.length) return null;
@@ -920,7 +989,7 @@ function renderIngesta() {
   }
   if (!g.ok || !g.datos || typeof g.datos !== 'object') { poner(caja, h('p', { class: 'vacio', text: g.error || 'No se pudo leer el estado de la ingesta.' })); return; }
   const d = g.datos, sv = d.servicio || {}, tot = d.totales || {};
-  const cuar = arr(d.cuarentena), rev = arr(d.revisar), pend = arr(d.pendientes), ult = arr(d.ultimas);
+  const cuar = visiblesIng('cuarentena', arr(d.cuarentena)), rev = visiblesIng('revisar', arr(d.revisar)), pend = arr(d.pendientes), ult = arr(d.ultimas);
   const generado = d.generado || g.modificado;
   const barrido = d.ultimoBarrido || generado;
   // Si no reescribe el estado en 3 barridos (minimo 10 min), el servicio probablemente esta detenido
@@ -945,8 +1014,9 @@ function renderIngesta() {
       [['Importados', tot.importados], ['Para revisar', tot.revisar], ['Cuarentena', tot.cuarentena], ['Errores', tot.errores]]
         .map(([t, v]) => h('div', { class: 'parte' }, h('b', { text: textoValor(v ?? 0) }), h('span', { text: t })))),
     bloqueIngesta('Cuarentena (posibles amenazas)', cuar, c => itemIngesta('falla', c.nombre,
-      [c.motivo, arr(c.archivos).length ? 'archivos: ' + arr(c.archivos).slice(0, 5).map(textoValor).join(', ') : null].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : '')),
-    bloqueIngesta('Para revisar a mano', rev, r => itemIngesta('aviso', r.nombre, textoValor(r.motivo), r.fecha ? fecha(r.fecha) : '')),
+      [c.motivo, arr(c.archivos).length ? 'archivos: ' + arr(c.archivos).slice(0, 5).map(textoValor).join(', ') : null].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : '',
+      botonesIng('cuarentena', c))),
+    bloqueIngesta('Para revisar a mano', rev, r => itemIngesta('aviso', r.nombre, textoValor(r.motivo), r.fecha ? fecha(r.fecha) : '', botonesIng('revisar', r))),
     bloqueIngesta('Procesando', pend, p => itemIngesta('info', p.entrada, [p.estado, p.detalle].filter(Boolean).map(textoValor).join(' · '), p.desde ? 'desde ' + fecha(p.desde) : '')),
     bloqueIngesta('Últimas', ult, u => {
       const [n, t] = RESULTADO_INGESTA[String(u.resultado || '').toLowerCase()] || ['info', textoValor(u.resultado)];

@@ -885,6 +885,113 @@ function Get-Ingesta {
   $r
 }
 
+# Acciones sobre lo que la ingesta dejo en input\_revisar e input\_cuarentena. Llega solo el NOMBRE de la
+# entrada (nunca una ruta) y tiene que estar directamente dentro de esa carpeta, sin enlaces.
+# De la cuarentena nunca se abre nada: solo se muestra en el Explorador o se manda a la Papelera.
+# La ingesta relee las dos carpetas en cada barrido: no hace falta tocar su archivo de estado.
+$DirInput = [string]$(if ($cfg.Ingesta -and $cfg.Ingesta.Carpeta) { $cfg.Ingesta.Carpeta } else { 'input' })
+if (-not [IO.Path]::IsPathRooted($DirInput)) { $DirInput = Join-Path $Raiz $DirInput }
+$DirInput = $DirInput.TrimEnd('\')
+function Test-Enlace($item) { $item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+function Resolve-EntradaIngesta([string]$zona, [string]$nombre) {
+  if ($zona -notin 'revisar', 'cuarentena') { throw 'Zona desconocida' }
+  if (-not $nombre -or $nombre.Length -gt 255 -or $nombre.Trim('. ') -eq '' -or $nombre -ne $nombre.TrimEnd('. ') -or
+    $nombre.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0 -or $nombre -like '* - MOTIVO.txt') { throw 'Nombre invalido' }
+  $base = Join-Path $DirInput "_$zona"
+  foreach ($d in $DirInput, $base) {
+    $di = Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
+    if (-not $di -or -not $di.PSIsContainer -or (Test-Enlace $di)) { throw "La carpeta $d no existe o es un enlace" }
+  }
+  $ruta = Join-Path $base $nombre
+  $padre = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ruta)).TrimEnd('\')
+  if ($padre -ne [IO.Path]::GetFullPath($base).TrimEnd('\')) { throw 'Nombre invalido' }
+  $it = Get-Item -LiteralPath $ruta -Force -ErrorAction SilentlyContinue
+  if (-not $it) { return $null }
+  if (Test-Enlace $it) { throw 'Es un enlace (junction o symlink): no se toca' }
+  if ($zona -eq 'cuarentena' -and -not $it.PSIsContainer) { throw 'En la cuarentena solo se manejan carpetas' }
+  $motivo = $(if ($zona -eq 'revisar') { Join-Path $base "$($it.Name) - MOTIVO.txt" } else { Join-Path $it.FullName 'MOTIVO.txt' })
+  [pscustomobject]@{ Zona = $zona; Nombre = $it.Name; Ruta = $it.FullName; EsCarpeta = $it.PSIsContainer; Motivo = $motivo }
+}
+
+# Papelera de reciclaje con la API del Shell. FOF_WANTNUKEWARNING: si algo no entra en la Papelera, Windows
+# pregunta antes de borrarlo para siempre (Microsoft.VisualBasic lo borraria sin avisar).
+function Remove-APapelera([string[]]$rutas) {
+  if (-not ('PanelPapelera' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PanelPapelera {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct SHFILEOPSTRUCT {
+    public IntPtr hwnd; public uint wFunc; public string pFrom; public string pTo; public ushort fFlags;
+    [MarshalAs(UnmanagedType.Bool)] public bool fAnyOperationsAborted; public IntPtr hNameMappings; public string lpszProgressTitle;
+  }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
+  public static int Enviar(string[] rutas, out bool cancelado) {
+    SHFILEOPSTRUCT op = new SHFILEOPSTRUCT();
+    op.wFunc = 3;  // FO_DELETE
+    op.pFrom = string.Join("\0", rutas) + "\0\0";
+    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400 | 0x4000;  // ALLOWUNDO, NOCONFIRMATION, SILENT, NOERRORUI, WANTNUKEWARNING
+    int r = SHFileOperation(ref op);
+    cancelado = op.fAnyOperationsAborted;
+    return r;
+  }
+}
+'@
+  }
+  $cancelado = $false
+  $cod = [PanelPapelera]::Enviar([string[]]$rutas, [ref]$cancelado)
+  if ($cancelado) { return 'cancelado' }
+  if ($cod -ne 0) { throw ('Windows no pudo mandarlo a la Papelera (codigo 0x{0:X})' -f $cod) }
+  $quedan = @($rutas | Where-Object { Test-Path -LiteralPath $_ })
+  if ($quedan) { throw "No se pudo mandar a la Papelera: $($quedan -join ', ')" }
+  'ok'
+}
+
+function Invoke-AccionIngesta([string]$op, [string]$zona, [string]$nombre) {
+  $e = Resolve-EntradaIngesta $zona $nombre
+  if (-not $e) { return [ordered]@{ ok = $false; codigo = 'ingesta-no-esta' } }
+  switch ($op) {
+    'abrir' {
+      # Abre el Explorador con la entrada seleccionada: no abre ni ejecuta la entrada
+      Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('/select,"{0}"' -f $e.Ruta)
+      return [ordered]@{ ok = $true }
+    }
+    'motivo' {
+      if ($e.Zona -ne 'revisar') { return [ordered]@{ ok = $false; codigo = 'no-aplica' } }
+      if (-not (Test-Path -LiteralPath $e.Motivo)) { return [ordered]@{ ok = $true; texto = '' } }
+      $f = Get-Item -LiteralPath $e.Motivo -Force
+      if ($f.Length -gt 256KB) { return [ordered]@{ ok = $true; grande = $true; texto = '' } }
+      return [ordered]@{ ok = $true; archivo = $e.Motivo; texto = [IO.File]::ReadAllText($e.Motivo, [Text.Encoding]::UTF8) }
+    }
+    'reintentar' {
+      if ($e.Zona -ne 'revisar') { return [ordered]@{ ok = $false; codigo = 'no-aplica' } }
+      # Vuelve a input con el mismo nombre (o "x (2)" si ya hay uno) y sin su MOTIVO: la ingesta lo toma sola
+      $base = $(if ($e.EsCarpeta) { $e.Nombre } else { [IO.Path]::GetFileNameWithoutExtension($e.Nombre) })
+      $ext = $(if ($e.EsCarpeta) { '' } else { [IO.Path]::GetExtension($e.Nombre) })
+      $dest = Join-Path $DirInput $e.Nombre
+      for ($n = 2; (Test-Path -LiteralPath $dest) -and $n -lt 100; $n++) { $dest = Join-Path $DirInput "$base ($n)$ext" }
+      if (Test-Path -LiteralPath $dest) { throw 'Ya hay demasiadas copias con ese nombre en input' }
+      Move-Item -LiteralPath $e.Ruta -Destination $dest -ErrorAction Stop
+      $motivoQuedo = $false
+      if (Test-Path -LiteralPath $e.Motivo) {
+        try { $null = Remove-APapelera @($e.Motivo) } catch { $motivoQuedo = $true }
+      }
+      Log "Ingesta: reintentar $($e.Nombre) -> $dest"
+      return [ordered]@{ ok = $true; destino = $dest; motivoQuedo = $motivoQuedo }
+    }
+    'borrar' {
+      $rutas = @($e.Ruta)
+      if ($e.Zona -eq 'revisar' -and (Test-Path -LiteralPath $e.Motivo)) { $rutas += $e.Motivo }
+      $r = Remove-APapelera $rutas
+      if ($r -eq 'cancelado') { return [ordered]@{ ok = $false; codigo = 'cancelado' } }
+      Log "Ingesta: a la Papelera ($($e.Zona)) $($e.Nombre)"
+      return [ordered]@{ ok = $true }
+    }
+  }
+  throw 'Operacion desconocida'
+}
+
 # ===================== Datos de la instalacion para la interfaz (sin secretos) =====================
 function Get-ConfigPublica {
   [ordered]@{
@@ -898,7 +1005,7 @@ function Get-ConfigPublica {
     diasVisto = [int]$cfg.Reporte.DiasVisto; umbralPct = $UmbralDisco
     puertos = $P
     panel = [ordered]@{
-      puerto = $Puerto; avisos = $AvisosOn; archivoIngesta = $ArchIngesta
+      puerto = $Puerto; avisos = $AvisosOn; archivoIngesta = $ArchIngesta; carpetaIngesta = $DirInput
       minutos = [ordered]@{ salud = $MinSalud; diagnostico = $MinDiag; espacio = $MinEspacio; reporte = $MinReporte }
     }
     web = [ordered]@{
@@ -1022,6 +1129,11 @@ function Invoke-Accion($a) {
     'amenaza-quitar' {
       $r = Remove-Amenaza ([string]$a.hash)
       Request-Tarea 'amenazas'
+      return $r
+    }
+    'ingesta' {
+      $r = Invoke-AccionIngesta ([string]$a.op) ([string]$a.zona) ([string]$a.nombre)
+      Request-Tarea 'ingesta'
       return $r
     }
     'mantenimiento' {
@@ -1502,8 +1614,8 @@ function Update-Avisos([string]$clave, [string]$json) {
       foreach ($k in $actuales.Keys) { $IngestaVistas[$k] = $true }
       try { ConvertTo-Json -InputObject @($actuales.Keys) -Compress | Set-Content -LiteralPath $ArchVistasIng -Encoding UTF8 } catch {}
       if ($nuevas.Count) {
-        Show-Aviso (T 'Ingesta: algo quedó en cuarentena') `
-          ([string]$actuales[$nuevas[0]] + $(if ($nuevas.Count -gt 1) { " y $($nuevas.Count - 1)" + (T ' más') }) + (T '. No se importó: revisalo en el panel.')) 'Warning'
+        Show-Aviso (T 'Ingesta: algo qued\u00f3 en cuarentena') `
+          ([string]$actuales[$nuevas[0]] + $(if ($nuevas.Count -gt 1) { " y $($nuevas.Count - 1)" + (T ' m\u00e1s') }) + (T '. No se import\u00f3: revisalo en el panel.')) 'Warning'
       }
     }
     'salud' {

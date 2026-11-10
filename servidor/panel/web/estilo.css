@@ -255,3 +255,5 @@ dialog::backdrop { background: rgba(10, 14, 20, .45); }
 .ing-cab { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 0 8px; }
 .ing-datos { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; }
 .ing-bloque { margin-top: 10px; display: grid; gap: 8px; }
+.ing-acciones { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.aviso-item .titulo { word-break: break-word; }
