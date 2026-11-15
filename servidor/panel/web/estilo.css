@@ -261,6 +261,12 @@ main.entrar { width: 100%; max-width: 380px; display: grid; gap: 16px; padding: 
 .entrar-form .btn { justify-content: center; padding: 10px 12px; font-size: 15px; }
 .entrar-msg { color: var(--falla); background: var(--falla-suave); padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 .pill-remoto { background: var(--info-suave); color: var(--info); }
+.reconectando {
+  position: fixed; left: 50%; top: 10px; transform: translateX(-50%); z-index: 40;
+  display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
+  background: var(--aviso-suave); color: var(--aviso); border: 1px solid var(--borde); box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+  font-size: 13px; font-weight: 600; white-space: nowrap;
+}
 
 /* ---------- tiempo real ---------- */
 .meta { font-size: 12px; color: var(--tenue); margin-top: 2px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-height: 16px; }

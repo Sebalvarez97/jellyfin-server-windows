@@ -62,12 +62,26 @@ function panelCaido() {
   caido = true;
   $('#caido').hidden = false;
 }
+// Desde afuera (celular, datos moviles) un pedido que falla no significa que el panel se cerro: la pantalla se
+// bloqueo, cambio la red o zrok tuvo un corte. Se avisa "reconectando" y se sigue intentando solo.
+let fallasRed = 0;
+function reconectando(si) {
+  fallasRed = si ? fallasRed + 1 : 0;
+  const b = $('#reconectando');
+  if (b) b.hidden = !si;
+}
 async function api(ruta, opciones = {}) {
   if (caido) throw new Error('Sin conexión con el panel');
   let r;
   try {
     r = await fetch(ruta, { credentials: 'same-origin', cache: 'no-store', ...opciones, headers: { 'X-Panel': '1', 'Content-Type': 'application/json' } });
-  } catch (e) { panelCaido(); throw new Error('Sin conexión con el panel'); }
+  } catch (e) {
+    if (cfg.remoto) { reconectando(true); throw new Error('Sin conexión con la PC, reintentando…'); }
+    panelCaido(); throw new Error('Sin conexión con el panel');
+  }
+  // zrok contesta 502/504 cuando el tunel o la PC no responden
+  if (cfg.remoto && (r.status === 502 || r.status === 504)) { reconectando(true); throw new Error('La PC no responde, reintentando…'); }
+  if (cfg.remoto && fallasRed) reconectando(false);
   if (r.status === 401 && cfg.remoto) { location.href = '/entrar'; throw new Error('Hay que entrar de nuevo'); }
   if (r.status === 403) { panelCaido(); throw new Error('La sesión del panel venció'); }
   const txt = await r.text();
@@ -106,6 +120,8 @@ async function cargarConfig() {
 }
 function modoRemoto() {
   document.body.classList.add('remoto');
+  document.body.prepend(h('div', { id: 'reconectando', class: 'reconectando', hidden: true, role: 'status' },
+    h('span', { class: 'girando' }), ' Sin conexión con la PC · reintentando solo…'));
   const vence = cfg.sesionVence ? new Date(cfg.sesionVence) : null;
   $('.barra .sub').textContent = 'Desde afuera (por zrok)' + (vence ? ` · sesión hasta el ${vence.toLocaleDateString('es-AR')}` : '');
   $('.barra-der').prepend(h('span', { class: 'pill pill-remoto', text: 'Desde afuera' }));
@@ -1184,7 +1200,8 @@ async function sondear() {
 }
 function ciclo() {
   // Con la ventana minimizada se pregunta menos seguido
-  setTimeout(async () => { await sondear(); if (!caido) ciclo(); }, document.hidden ? 15000 : 2000);
+  // Sin conexion (desde afuera) se reintenta cada 8 s para no gastar bateria
+  setTimeout(async () => { await sondear(); if (!caido) ciclo(); }, document.hidden ? 15000 : (fallasRed > 2 ? 8000 : 2000));
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
