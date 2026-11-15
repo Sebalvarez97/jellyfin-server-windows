@@ -87,6 +87,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 | Pedir algo | Seerr: `http://<IP>:5055` |
 | Ver | Jellyfin: `http://<IP>:8096`, o sus apps para TV y celular |
 | Ver el estado de todo | Icono del panel en la bandeja, o el acceso directo "Panel del servidor de medios" (lo crea `Instalar-Panel.bat`) |
+| Entrar al panel desde afuera (opcional) | `Acceso-Remoto.bat` (clave del panel y activación) + túnel de zrok; ver "Acceso desde afuera" en `docs/ARQUITECTURA.md` |
 | Sumar algo que bajé por fuera de Seerr | Pegalo en `<Raiz>\input` (se instala con `Instalar-Ingesta.bat`; ver `docs\INGESTA.md`) |
 | Liberar espacio | `Reporte-Espacio.bat`, después `Borrar-Candidatos.bat` |
 | Ordenar una biblioteca que ya tenías | `Reorganizar.bat` |

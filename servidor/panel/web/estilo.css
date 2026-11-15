@@ -240,7 +240,27 @@ dialog::backdrop { background: rgba(10, 14, 20, .45); }
   .barra { padding: 10px 16px; }
   main { padding: 16px 16px 40px; }
   .ocultar-movil { display: none; }
+  /* celular: botones con lugar para el dedo y cabeceras que bajan de linea */
+  .barra .sub { display: none; }
+  .barra-der { width: 100%; justify-content: space-between; }
+  .tarjeta-cab { flex-wrap: wrap; }
+  .btn { min-height: 38px; }
+  .btn-chico { min-height: 34px; }
 }
+
+/* ---------- acceso desde afuera ---------- */
+.pag-entrar { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+main.entrar { width: 100%; max-width: 380px; display: grid; gap: 16px; padding: 0; margin: 0; }
+.entrar-form { display: grid; gap: 10px; padding: 20px; }
+.entrar-form label { font-weight: 600; }
+.entrar-form input {
+  font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--borde-fuerte); background: var(--fondo); color: var(--texto);
+}
+.entrar-form input:focus { outline: 2px solid var(--acento); outline-offset: 1px; }
+.entrar-form .btn { justify-content: center; padding: 10px 12px; font-size: 15px; }
+.entrar-msg { color: var(--falla); background: var(--falla-suave); padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.pill-remoto { background: var(--info-suave); color: var(--info); }
 
 /* ---------- tiempo real ---------- */
 .meta { font-size: 12px; color: var(--tenue); margin-top: 2px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-height: 16px; }

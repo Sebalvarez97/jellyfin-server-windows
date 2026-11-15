@@ -24,7 +24,9 @@
     "MinutosDiagnostico": 15,
     "MinutosEspacio": 30,
     "MinutosReporte": 60,
-    "Avisos": true
+    "Avisos": true,
+    "PuertoRemoto": 8098,
+    "HostRemoto": ""
   },
   "Ingesta": {
     "Carpeta": "input",

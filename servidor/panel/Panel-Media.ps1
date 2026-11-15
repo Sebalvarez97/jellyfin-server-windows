@@ -84,6 +84,12 @@ $MinDiag = Get-Minutos $Pc.MinutosDiagnostico 15 5
 $MinEspacio = Get-Minutos $Pc.MinutosEspacio 30 10
 $MinReporte = Get-Minutos $Pc.MinutosReporte 60 10
 $AvisosOn = -not ("$($Pc.Avisos)" -match '^(false|0|no)$')
+# Acceso desde afuera (opcional): un segundo puerto que solo atiende lo que llega por el tunel de zrok.
+# HostRemoto vacio = apagado. Lo prende panel\Panel-Remoto.ps1 (reserva la URL en Windows y pone el nombre).
+$PuertoRemoto = [int]$Pc.PuertoRemoto
+if ($PuertoRemoto -lt 1 -or $PuertoRemoto -gt 65535 -or $PuertoRemoto -eq $Puerto) { $PuertoRemoto = 8098 }
+$HostRemoto = ([string]$Pc.HostRemoto).Trim().ToLower()
+if ($HostRemoto -ne 'localhost' -and $HostRemoto -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') { $HostRemoto = '' }
 function Get-Local([int]$puerto, [string]$ruta = '') { "http://127.0.0.1:$puerto$ruta" }
 
 # --- Que hay en el stack (mismas cuentas que Mantenimiento-Media.ps1) ---
@@ -766,19 +772,35 @@ function Test-ExtPeligrosa([string]$nombre) { $ExtPeligrosas -contains ([IO.Path
 # downloadId (minusculas) -> item de la cola de Radarr o Sonarr
 function Get-ColaPorDescarga {
   $cola = @{}
+  $ahora = (Get-Date).ToUniversalTime()
   foreach ($app in 'radarr', 'sonarr') {
+    $extra = $(if ($app -eq 'sonarr') { '&includeEpisode=true' } else { '&includeMovie=true' })
     try {
-      foreach ($r in @((Api $app 'queue?pageSize=500' 'GET' $null 10).records)) {
+      foreach ($r in @((Api $app "queue?pageSize=500$extra" 'GET' $null 10).records)) {
         if (-not $r.downloadId) { continue }
+        # Lo pedido todavia no salio: episodio con fecha de emision futura o pelicula anunciada (ni en cines).
+        # Un release "completo" de algo que no salio es el falso tipico (titulo normal, .exe/.scr adentro).
+        $sale = $null; $noSalio = $false
+        if ($app -eq 'sonarr' -and $r.episode -and $r.episode.airDateUtc) {
+          $sale = ([datetime]$r.episode.airDateUtc).ToUniversalTime(); $noSalio = $sale -gt $ahora
+        } elseif ($app -eq 'radarr' -and $r.movie) {
+          $noSalio = [string]$r.movie.status -in 'announced', 'tba'
+          if ($r.movie.inCinemas) { $sale = ([datetime]$r.movie.inCinemas).ToUniversalTime() }
+        }
         $cola[$r.downloadId.ToLower()] = [ordered]@{
           app = $app; id = [int]$r.id; titulo = $r.title; estado = $r.trackedDownloadState
           mensajes = @(@($r.statusMessages | ForEach-Object { $_.messages } | ForEach-Object { $_ }) + @($r.errorMessage) | Where-Object { $_ } | Select-Object -Unique)
+          noSalio = $noSalio; sale = $(if ($sale) { $sale.ToLocalTime().ToString('s') } else { $null }); indexador = [string]$r.indexer
         }
       }
     } catch {}
   }
   $cola
 }
+
+# Torrent "trabado": sin bajar nada (sin metadata o sin fuentes) hace mas de estas horas
+$HorasTrabado = 48
+$EstadosTrabado = @('metaDL', 'forcedMetaDL', 'stalledDL', 'error', 'missingFiles')
 
 function Get-Amenazas {
   $cola = Get-ColaPorDescarga
@@ -816,6 +838,26 @@ function Get-Amenazas {
       hash = $k; nombre = $(if ($t) { $t.name } else { $q.titulo }); categoria = $(if ($t) { $t.category } else { $q.app }); estadoTorrent = $(if ($t) { $t.state } else { '' })
       progreso = $(if ($t) { [math]::Round($t.progress * 100, 1) } else { $null }); situacion = 'cola'; archivos = @(); motivoNombre = $false; cola = $q
     })
+    $vistos[$k] = $true
+  }
+
+  # 2b) Descargas de algo que todavia no salio, o trabadas hace mas de $HorasTrabado horas sin bajar nada
+  $ahoraUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  foreach ($t in $tor | Where-Object { $_.category -in 'radarr', 'sonarr' -and $_.progress -lt 1 }) {
+    $k = $t.hash.ToLower()
+    if ($vistos.ContainsKey($k)) { continue }
+    $q = $cola[$k]
+    $ultimo = [Math]::Max([int64]$t.added_on, [int64]$t.last_activity)
+    $horas = [math]::Round(($ahoraUnix - $ultimo) / 3600, 1)
+    $trabado = $t.state -in $EstadosTrabado -and $t.dlspeed -eq 0 -and $horas -ge $HorasTrabado
+    $noSalio = $q -and $q.noSalio
+    if (-not $trabado -and -not $noSalio) { continue }
+    $torrents.Add([ordered]@{
+      hash = $t.hash; nombre = $t.name; categoria = $t.category; estadoTorrent = $t.state; progreso = [math]::Round($t.progress * 100, 1)
+      situacion = $(if ($noSalio) { 'no-salio' } else { 'trabado' }); archivos = @(); motivoNombre = $false; cola = $q
+      horasSinActividad = $horas; semillas = [int]$t.num_seeds
+    })
+    $vistos[$k] = $true
   }
 
   # 3) Archivos peligrosos que ya estan en Descargas (Get-ChildItem -Include no filtra bien en 5.1: se filtra por Extension)
@@ -840,7 +882,7 @@ function Get-Amenazas {
       })
   } catch {}
 
-  [ordered]@{ generado = (Get-Date).ToString('s'); okQbit = $okQbit; torrents = $torrents; archivos = $archivos; defender = $defender; extensiones = $ExtPeligrosas }
+  [ordered]@{ generado = (Get-Date).ToString('s'); okQbit = $okQbit; torrents = $torrents; archivos = $archivos; defender = $defender; extensiones = $ExtPeligrosas; horasTrabado = $HorasTrabado }
 }
 
 # Quitar y bloquear: solo torrents que Get-Amenazas marca en este momento (no cualquier hash que llegue)
@@ -851,10 +893,12 @@ function Remove-Amenaza([string]$hash) {
   $it = $am.torrents | Where-Object { $_.hash.ToLower() -eq $hash } | Select-Object -First 1
   if (-not $it) { return [ordered]@{ ok = $false; codigo = 'no-es-amenaza' } }
   if ($it.cola) {
-    # La app lo saca de la cola, lo agrega a la lista de bloqueo, borra el torrent con sus archivos y busca otra version
-    $null = Api $it.cola.app "queue/$($it.cola.id)?removeFromClient=true&blocklist=true&skipRedownload=false" 'DELETE' $null 30
-    Log "Amenaza quitada y bloqueada en $($it.cola.app): $($it.nombre)"
-    return [ordered]@{ ok = $true; modo = 'cola'; app = $it.cola.app; nombre = $it.nombre }
+    # La app lo saca de la cola, lo agrega a la lista de bloqueo, borra el torrent con sus archivos y busca otra version.
+    # Si todavia no salio, no se busca ahora (traeria otro falso): el RSS lo agarra cuando salga de verdad.
+    $esperar = $it.situacion -eq 'no-salio'
+    $null = Api $it.cola.app "queue/$($it.cola.id)?removeFromClient=true&blocklist=true&skipRedownload=$($esperar.ToString().ToLower())" 'DELETE' $null 30
+    Log "Amenaza ($($it.situacion)) quitada y bloqueada en $($it.cola.app): $($it.nombre)"
+    return [ordered]@{ ok = $true; modo = 'cola'; app = $it.cola.app; nombre = $it.nombre; espera = $esperar }
   }
   $null = Invoke-RestMethod -Uri (Get-Local $P.qBittorrent '/api/v2/torrents/delete') -Method Post -Body @{ hashes = $hash; deleteFiles = 'true' } -TimeoutSec 15 -UseBasicParsing
   Log "Amenaza borrada de qBittorrent: $($it.nombre)"
@@ -996,6 +1040,7 @@ function Invoke-AccionIngesta([string]$op, [string]$zona, [string]$nombre) {
 function Get-ConfigPublica {
   [ordered]@{
     raiz = $Raiz
+    remoto = $false   # true cuando la pagina se abrio desde afuera (por zrok)
     bat = (Join-Path $Raiz 'Panel-Media.bat'); proteger = (Join-Path $Raiz 'Proteger-Scripts.bat')
     archivoKeyJellyfin = (Join-Path $Raiz 'secretos\jellyfin-api.txt')
     carpetas = [ordered]@{ peliculas = (Split-Path -Leaf $cfg.RutaPeliculas); series = (Split-Path -Leaf $cfg.RutaSeries); descargas = (Split-Path -Leaf $cfg.RutaDescargas) }
@@ -1006,6 +1051,7 @@ function Get-ConfigPublica {
     puertos = $P
     panel = [ordered]@{
       puerto = $Puerto; avisos = $AvisosOn; archivoIngesta = $ArchIngesta; carpetaIngesta = $DirInput
+      accesoRemoto = [bool]$HostRemoto
       minutos = [ordered]@{ salud = $MinSalud; diagnostico = $MinDiag; espacio = $MinEspacio; reporte = $MinReporte }
     }
     web = [ordered]@{
@@ -1210,15 +1256,20 @@ function New-Aleatorio([int]$n) {
   -join ($b | ForEach-Object { $_.ToString('x2') })
 }
 
-function Send-Respuesta($ctx, [int]$codigo, $cuerpo, [string]$tipo = 'application/json; charset=utf-8') {
+function Send-Respuesta($ctx, [int]$codigo, $cuerpo, [string]$tipo = 'application/json; charset=utf-8', [string]$formAction = "'none'", [string]$referrer = 'no-referrer') {
   $res = $ctx.Response
   $res.StatusCode = $codigo
   $res.ContentType = $tipo
   $res.AddHeader('Cache-Control', 'no-store')
   $res.AddHeader('X-Content-Type-Options', 'nosniff')
   $res.AddHeader('X-Frame-Options', 'DENY')
-  $res.AddHeader('Referrer-Policy', 'no-referrer')
-  $res.AddHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+  $res.AddHeader('Referrer-Policy', $referrer)
+  $res.AddHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action $formAction")
+  if ($ctx.Request.LocalEndPoint.Port -eq $PuertoRemoto) {
+    # Desde afuera la pagina llega por https (zrok): que el navegador no acepte nunca http para este nombre
+    $res.AddHeader('Strict-Transport-Security', 'max-age=31536000')
+    $res.AddHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+  }
   if ($cuerpo -is [byte[]]) { $bytes = $cuerpo }
   elseif ($cuerpo -is [string]) { $bytes = [Text.Encoding]::UTF8.GetBytes($cuerpo) }
   else { $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $cuerpo -Depth 10 -Compress)) }
@@ -1241,7 +1292,210 @@ function Read-Cuerpo($req) {
   if ($txt) { $txt | ConvertFrom-Json } else { $null }
 }
 
+# ===================== Acceso desde afuera (tunel de zrok) =====================
+# Todo lo que llega al puerto remoto viene de internet por zrok2, que se conecta desde esta misma PC.
+#   Capa 1: zrok (inicio de sesion de Google o usuario y clave) antes de llegar aca.
+#   Capa 2: la clave propia del panel (PBKDF2), con bloqueo creciente por intentos fallidos y aviso en la bandeja.
+# Desde afuera se mira todo, pero solo se hacen las acciones de $AccionesRemotas: lo que pide UAC (nadie lo
+# puede aceptar a distancia) o borra para siempre queda solo para la PC de casa.
+$ArchClaveRemota = Join-Path $DirEstado 'remoto-clave.json'          # lo escribe Panel-Remoto.ps1
+$ArchSesionesRemotas = Join-Path $DirEstado 'remoto-sesiones.json'   # lo escribe el panel
+$CookieRemota = '__Host-panel'      # __Host-: el navegador la exige Secure, sin dominio y en "/"
+$DiasSesion = 30
+$IntentosAntesDeBloqueo = 5
+$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar')
+$Remoto = @{ Clave = $null; ClaveFecha = [datetime]::MinValue; Generacion = 0; Sesiones = @{}; Fallos = 0; Bloqueos = 0; BloqueadoHasta = [datetime]::MinValue }
+
+function Test-AccionRemota($a) {
+  $t = [string]$a.tipo
+  if ($t -eq 'ingesta') { return ($AccionesRemotas -contains "ingesta:$([string]$a.op)") }
+  $AccionesRemotas -contains $t
+}
+function Get-Sha256([string]$s) {
+  $h = [Security.Cryptography.SHA256]::Create()
+  try { -join ($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($s)) | ForEach-Object { $_.ToString('x2') }) } finally { $h.Dispose() }
+}
+function Test-IgualBytes([byte[]]$a, [byte[]]$b) {
+  if ($null -eq $a -or $null -eq $b -or $a.Length -ne $b.Length) { return $false }
+  $d = 0; for ($i = 0; $i -lt $a.Length; $i++) { $d = $d -bor ($a[$i] -bxor $b[$i]) }
+  $d -eq 0
+}
+function Save-SesionesRemotas {
+  $o = [ordered]@{
+    generacion = $Remoto.Generacion; fallos = $Remoto.Fallos; bloqueos = $Remoto.Bloqueos
+    bloqueadoHasta = $Remoto.BloqueadoHasta.ToString('s')
+    sesiones = @($Remoto.Sesiones.Values)
+  }
+  try { [IO.File]::WriteAllText($ArchSesionesRemotas, (ConvertTo-Json -InputObject $o -Depth 5), (New-Object Text.UTF8Encoding($false))) } catch { Log "No se pudieron guardar las sesiones remotas: $($_.Exception.Message)" }
+}
+function Read-SesionesRemotas {
+  if (-not (Test-Path -LiteralPath $ArchSesionesRemotas)) { return }
+  try {
+    $o = Get-Content -LiteralPath $ArchSesionesRemotas -Raw -Encoding UTF8 | ConvertFrom-Json
+    $Remoto.Generacion = [int]$o.generacion; $Remoto.Fallos = [int]$o.fallos; $Remoto.Bloqueos = [int]$o.bloqueos
+    $Remoto.BloqueadoHasta = [datetime]$o.bloqueadoHasta
+    foreach ($s in @($o.sesiones | ForEach-Object { $_ })) {
+      if ($s.id -and [datetime]$s.vence -gt (Get-Date)) {
+        $Remoto.Sesiones[[string]$s.id] = [ordered]@{ id = [string]$s.id; creada = [string]$s.creada; vence = [string]$s.vence; vista = [string]$s.vista; ip = [string]$s.ip; agente = [string]$s.agente }
+      }
+    }
+  } catch { Log "Sesiones remotas ilegibles, se descartan: $($_.Exception.Message)" }
+}
+# La clave la pone Panel-Remoto.ps1. Si cambia la "generacion" (clave nueva o "cerrar sesiones"), se cierran todas.
+function Get-ClaveRemota {
+  $f = Get-Item -LiteralPath $ArchClaveRemota -ErrorAction SilentlyContinue
+  if (-not $f) {
+    $Remoto.ClaveFecha = [datetime]::MinValue   # si vuelve (aunque sea con la misma fecha), se relee
+    if ($Remoto.Clave) { $Remoto.Clave = $null; $Remoto.Sesiones.Clear(); Save-SesionesRemotas; Log 'Acceso remoto desactivado: no hay clave' }
+    return $null
+  }
+  if ($f.LastWriteTime -ne $Remoto.ClaveFecha) {
+    $Remoto.ClaveFecha = $f.LastWriteTime
+    try {
+      $j = Get-Content -LiteralPath $ArchClaveRemota -Raw -Encoding UTF8 | ConvertFrom-Json
+      $Remoto.Clave = @{ Sal = [Convert]::FromBase64String($j.sal); Hash = [Convert]::FromBase64String($j.hash); Iter = [Math]::Max(100000, [int]$j.iter); Generacion = [int]$j.generacion }
+    } catch { $Remoto.Clave = $null; Log "Clave remota ilegible: $($_.Exception.Message)"; return $null }
+    if ($Remoto.Clave.Generacion -ne $Remoto.Generacion) {
+      if ($Remoto.Sesiones.Count) { Log "Clave remota nueva o sesiones revocadas: se cierran $($Remoto.Sesiones.Count) sesion(es)" }
+      $Remoto.Sesiones.Clear(); $Remoto.Generacion = $Remoto.Clave.Generacion; $Remoto.Fallos = 0; Save-SesionesRemotas
+    }
+  }
+  $Remoto.Clave
+}
+function Test-ClaveRemota([string]$clave) {
+  $k = $Remoto.Clave
+  $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes($clave, $k.Sal, $k.Iter, [Security.Cryptography.HashAlgorithmName]::SHA256)
+  try { Test-IgualBytes ($kdf.GetBytes($k.Hash.Length)) $k.Hash } finally { $kdf.Dispose() }
+}
+# IP de quien entra, solo para el registro y el aviso (la pone zrok; no se usa para decidir nada)
+function Get-IpRemota($req) {
+  $x = ([string]$req.Headers['X-Forwarded-For']).Split(',')[0].Trim()
+  if ($x -match '^[0-9a-fA-F:.]{2,45}$') { $x } else { '?' }
+}
+function Get-SesionRemota($req) {
+  $c = $req.Cookies[$CookieRemota]
+  if (-not $c -or $c.Value -notmatch '^[0-9a-f]{64}$') { return $null }
+  $s = $Remoto.Sesiones[(Get-Sha256 $c.Value)]
+  if (-not $s) { return $null }
+  $ahora = Get-Date
+  if ([datetime]$s.vence -le $ahora) { $Remoto.Sesiones.Remove($s.id); Save-SesionesRemotas; return $null }
+  if (($ahora - [datetime]$s.vista).TotalMinutes -ge 10) { $s.vista = $ahora.ToString('s'); $s.ip = Get-IpRemota $req; Save-SesionesRemotas }
+  $s
+}
+function New-SesionRemota($req) {
+  $valor = New-Aleatorio 32
+  $ahora = Get-Date
+  $agente = ([string]$req.UserAgent) -replace '[^\x20-\x7E]', ''
+  if ($agente.Length -gt 160) { $agente = $agente.Substring(0, 160) }
+  $s = [ordered]@{ id = (Get-Sha256 $valor); creada = $ahora.ToString('s'); vence = $ahora.AddDays($DiasSesion).ToString('s'); vista = $ahora.ToString('s'); ip = (Get-IpRemota $req); agente = $agente }
+  # Como mucho 10 sesiones: se va la mas vieja
+  while ($Remoto.Sesiones.Count -ge 10) { $vieja = @($Remoto.Sesiones.Values | Sort-Object { [datetime]$_.creada })[0]; $Remoto.Sesiones.Remove($vieja.id) }
+  $Remoto.Sesiones[$s.id] = $s
+  Save-SesionesRemotas
+  @{ Valor = $valor; Sesion = $s }
+}
+function Close-SesionesRemotas([string]$motivo) {
+  $n = $Remoto.Sesiones.Count
+  $Remoto.Sesiones.Clear(); Save-SesionesRemotas
+  Log "Sesiones remotas cerradas ($motivo): $n"
+  $n
+}
+function Show-AvisoSeguridad([string]$titulo, [string]$texto) {
+  # Estos avisos salen aunque los demas esten apagados (Avisos = false)
+  Log "Aviso de seguridad: $titulo - $texto"
+  if (-not $Bandeja) { return }
+  try { $Bandeja.ShowBalloonTip(20000, $titulo, $texto, [Windows.Forms.ToolTipIcon]::Warning) } catch {}
+}
+function Send-Entrar($ctx, [string]$mensaje, [int]$codigo = 200) {
+  $html = [IO.File]::ReadAllText((Join-Path $Web 'entrar.html'), [Text.Encoding]::UTF8)
+  $html = $html.Replace('{{MENSAJE}}', [Net.WebUtility]::HtmlEncode($mensaje)).Replace('{{OCULTO}}', $(if ($mensaje) { '' } else { 'hidden' }))
+  # same-origin: con no-referrer el navegador manda "Origin: null" al enviar el formulario y se rechazaria
+  Send-Respuesta $ctx $codigo $html 'text/html; charset=utf-8' "'self'" 'same-origin'
+}
+function Read-Formulario($req) {
+  if ($req.ContentLength64 -lt 0 -or $req.ContentLength64 -gt 2048) { return $null }
+  $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+  $txt = $sr.ReadToEnd(); $sr.Close()
+  $r = @{}
+  foreach ($par in $txt.Split('&')) {
+    $kv = $par.Split('=', 2)
+    if ($kv.Count -eq 2) { $r[[Uri]::UnescapeDataString($kv[0].Replace('+', ' '))] = [Uri]::UnescapeDataString($kv[1].Replace('+', ' ')) }
+  }
+  $r
+}
+
+function Invoke-PedidoRemoto($ctx) {
+  $req = $ctx.Request
+  $ruta = $req.Url.AbsolutePath
+  $txt = 'text/plain; charset=utf-8'
+  # Solo lo que trae zrok2 desde esta PC y con el nombre publico exacto (la red local no llega: firewall y este chequeo)
+  $hostOk = $HostRemoto -and ([string]$req.Headers['Host']).ToLower() -in $HostRemoto, "$($HostRemoto):$PuertoRemoto"
+  if (-not [Net.IPAddress]::IsLoopback($req.RemoteEndPoint.Address) -or -not $hostOk) { return Send-Respuesta $ctx 403 'Prohibido' $txt }
+  if (-not (Get-ClaveRemota)) { return Send-Respuesta $ctx 503 'El acceso desde afuera esta apagado.' $txt }
+  $origenes = @("https://$HostRemoto")
+  if ($HostRemoto -eq 'localhost') { $origenes += "http://localhost:$PuertoRemoto" }   # solo para probar en esta PC
+  if ($req.HttpMethod -eq 'POST' -and [string]$req.Headers['Origin'] -notin $origenes) { return Send-Respuesta $ctx 403 'Origen no permitido' $txt }
+  $ip = Get-IpRemota $req
+
+  # Sin sesion solo existen la pantalla de entrada y su hoja de estilos
+  if ($req.HttpMethod -eq 'GET' -and $ruta -eq '/estilo.css') { return Send-Respuesta $ctx 200 ([IO.File]::ReadAllBytes((Join-Path $Web 'estilo.css'))) 'text/css; charset=utf-8' }
+  if ($ruta -eq '/entrar') {
+    if ($req.HttpMethod -eq 'GET') {
+      if (Get-SesionRemota $req) { $ctx.Response.AddHeader('Location', '/'); return Send-Respuesta $ctx 302 '' $txt }
+      return Send-Entrar $ctx ''
+    }
+    if ($req.HttpMethod -ne 'POST') { return Send-Respuesta $ctx 405 'No permitido' $txt }
+    $ahora = Get-Date
+    if ($Remoto.BloqueadoHasta -gt $ahora) {
+      Log "Remoto ($ip): intento de entrar durante el bloqueo"
+      return Send-Entrar $ctx ((T 'Demasiados intentos fallidos. Prob\u00e1 de nuevo despu\u00e9s de las ') + $Remoto.BloqueadoHasta.ToString('HH:mm') + '.') 429
+    }
+    $f = Read-Formulario $req
+    $clave = $(if ($f) { [string]$f['clave'] } else { '' })
+    if ($clave.Length -ge 1 -and $clave.Length -le 256 -and (Test-ClaveRemota $clave)) {
+      $Remoto.Fallos = 0; $Remoto.Bloqueos = 0
+      $n = New-SesionRemota $req
+      Log "Remoto ($ip): entro con la clave (sesion por $DiasSesion dias)"
+      Show-AvisoSeguridad (T 'Entraron al panel desde afuera') ((T "Desde la IP $ip. Si no fuiste vos, us") + (T '\u00e1 "Cerrar las sesiones de afuera" en este \u00edcono y cambi\u00e1 la clave.'))
+      $ctx.Response.AddHeader('Set-Cookie', "$CookieRemota=$($n.Valor); Path=/; Max-Age=$($DiasSesion * 86400); HttpOnly; Secure; SameSite=Lax")
+      $ctx.Response.AddHeader('Location', '/')
+      return Send-Respuesta $ctx 303 '' $txt
+    }
+    $Remoto.Fallos++
+    Log "Remoto ($ip): clave incorrecta ($($Remoto.Fallos) de $IntentosAntesDeBloqueo)"
+    if ($Remoto.Fallos -ge $IntentosAntesDeBloqueo) {
+      # 15 min, 30, 1 h, 2 h... hasta 24 h; se reinicia al entrar bien
+      $Remoto.Bloqueos++; $Remoto.Fallos = 0
+      $min = [Math]::Min(1440, 15 * [Math]::Pow(2, $Remoto.Bloqueos - 1))
+      $Remoto.BloqueadoHasta = $ahora.AddMinutes($min)
+      Save-SesionesRemotas
+      Show-AvisoSeguridad (T 'Panel: entrada desde afuera bloqueada') ((T "$IntentosAntesDeBloqueo claves incorrectas seguidas (\u00faltima desde $ip). Bloqueado hasta las ") + $Remoto.BloqueadoHasta.ToString('HH:mm') + '.')
+      return Send-Entrar $ctx ((T 'Clave incorrecta. Por seguridad, la entrada queda bloqueada hasta las ') + $Remoto.BloqueadoHasta.ToString('HH:mm') + '.') 429
+    }
+    Save-SesionesRemotas
+    $quedan = $IntentosAntesDeBloqueo - $Remoto.Fallos
+    return Send-Entrar $ctx ((T 'Clave incorrecta. ') + $(if ($quedan -eq 1) { T 'Te queda 1 intento antes del bloqueo.' } else { T "Te quedan $quedan intentos antes del bloqueo." })) 401
+  }
+
+  $s = Get-SesionRemota $req
+  if (-not $s) {
+    if ($req.HttpMethod -eq 'GET' -and $ruta -eq '/') { $ctx.Response.AddHeader('Location', '/entrar'); return Send-Respuesta $ctx 302 '' $txt }
+    return Send-Respuesta $ctx 401 ([ordered]@{ error = 'Hay que entrar de nuevo.'; codigo = 'sin-sesion' })
+  }
+  if ($req.HttpMethod -eq 'POST') {
+    if ($req.Headers['X-Panel'] -ne '1') { return Send-Respuesta $ctx 403 'Origen no permitido' $txt }
+    if ($ruta -eq '/salir') {
+      $Remoto.Sesiones.Remove($s.id); Save-SesionesRemotas
+      Log "Remoto ($ip): salio"
+      $ctx.Response.AddHeader('Set-Cookie', "$CookieRemota=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax")
+      return Send-Respuesta $ctx 200 ([ordered]@{ ok = $true })
+    }
+  }
+  Invoke-Ruta $ctx $s
+}
+
 function Invoke-Pedido($ctx) {
+  if ($HostRemoto -and $ctx.Request.LocalEndPoint.Port -eq $PuertoRemoto) { return Invoke-PedidoRemoto $ctx }
   $req = $ctx.Request
   $ruta = $req.Url.AbsolutePath
   # Solo esta PC, y solo con el Host exacto (evita DNS rebinding)
@@ -1264,7 +1518,18 @@ function Invoke-Pedido($ctx) {
   }
   $c = $req.Cookies[$NombreCookie]
   if (-not $c -or -not (Test-Igual $c.Value $Token)) { return Send-Respuesta $ctx 403 $abrir 'text/plain; charset=utf-8' }
+  if ($req.HttpMethod -eq 'POST') {
+    # Solo desde la propia pagina del panel: mismo origen y encabezado propio
+    if ($req.Headers['Origin'] -ne "http://127.0.0.1:$Puerto" -or $req.Headers['X-Panel'] -ne '1') { return Send-Respuesta $ctx 403 'Origen no permitido' 'text/plain; charset=utf-8' }
+  }
+  Invoke-Ruta $ctx $null
+}
 
+# Lo que comparten la PC de casa y el acceso desde afuera (ya autenticados). $sesion es $null en casa.
+function Invoke-Ruta($ctx, $sesion) {
+  $req = $ctx.Request
+  $ruta = $req.Url.AbsolutePath
+  $remoto = $null -ne $sesion
   if ($req.HttpMethod -eq 'GET' -and $Estaticos.ContainsKey($ruta)) {
     $e = $Estaticos[$ruta]
     return Send-Respuesta $ctx 200 ([IO.File]::ReadAllBytes((Join-Path $Web $e.Archivo))) $e.Tipo
@@ -1272,7 +1537,11 @@ function Invoke-Pedido($ctx) {
 
   if ($req.HttpMethod -eq 'GET') {
     switch ($ruta) {
-      '/api/config'    { return Send-Respuesta $ctx 200 (Get-ConfigPublica) }
+      '/api/config'    {
+        $cp = Get-ConfigPublica
+        if ($remoto) { $cp.remoto = $true; $cp.accionesRemotas = $AccionesRemotas; $cp.sesionVence = $sesion.vence }
+        return Send-Respuesta $ctx 200 $cp
+      }
       '/api/novedades' {
         # Si la pagina vuelve despues de un rato sin mirar, el estado se mide ya
         if (((Get-Date) - $script:UltimaVisita).TotalSeconds -gt 30) { Request-Tarea 'estado' }
@@ -1284,13 +1553,16 @@ function Invoke-Pedido($ctx) {
     }
   }
   if ($req.HttpMethod -eq 'POST') {
-    # Solo desde la propia pagina del panel: mismo origen y encabezado propio
-    if ($req.Headers['Origin'] -ne "http://127.0.0.1:$Puerto" -or $req.Headers['X-Panel'] -ne '1') { return Send-Respuesta $ctx 403 'Origen no permitido' 'text/plain; charset=utf-8' }
-    if ($req.ContentLength64 -gt 100000) { return Send-Respuesta $ctx 413 'Demasiado grande' 'text/plain; charset=utf-8' }
+    # Sin largo declarado (chunked) no se lee: el cuerpo podria no tener fin
+    if ($req.ContentLength64 -lt 0 -or $req.ContentLength64 -gt 100000) { return Send-Respuesta $ctx 413 'Demasiado grande' 'text/plain; charset=utf-8' }
     switch ($ruta) {
       '/api/accion' {
         $a = Read-Cuerpo $req
-        Log "Accion: $($a.tipo) $($a.op) $($a.objetivo)$($a.app) $($a.id)"
+        if ($remoto -and -not (Test-AccionRemota $a)) {
+          Log "Remoto ($($sesion.ip)): accion rechazada, solo en casa: $($a.tipo) $($a.op)"
+          return Send-Respuesta $ctx 200 ([ordered]@{ ok = $false; codigo = 'solo-en-casa' })
+        }
+        Log ("{0}Accion: $($a.tipo) $($a.op) $($a.objetivo)$($a.app) $($a.id)" -f $(if ($remoto) { "Remoto ($($sesion.ip)): " } else { '' }))
         $r = Invoke-Accion $a
         # Lo que cambio se vuelve a medir enseguida (la pagina pide salud y diagnostico al terminar)
         Request-Tarea 'estado'
@@ -1522,7 +1794,7 @@ function Update-Trabajos {
 }
 
 # ===================== Avisos de Windows y bandeja =====================
-$Senal = [hashtable]::Synchronized(@{ Salir = $false; Abrir = $false; Revisar = $false; Log = $false })
+$Senal = [hashtable]::Synchronized(@{ Salir = $false; Abrir = $false; Revisar = $false; Log = $false; CerrarRemotas = $false })
 $Resumen = @{ Caidos = @(); AmenazasGraves = 0; AmenazasLeves = 0; AvisosSalud = 0; FallasDiag = 0; AvisosDiag = 0; Cuarentena = 0; Revisar = 0 }
 $Caidos = @{}        # id -> desde cuando no funciona
 $Notificados = @{}   # id -> nombre (ya se aviso que se cayo)
@@ -1659,6 +1931,7 @@ function New-Bandeja {
   $it.add_Click({ $s.Abrir = $true }.GetNewClosure())
   $menu.Items.Add('Revisar todo ahora').add_Click({ $s.Revisar = $true }.GetNewClosure())
   $menu.Items.Add('Ver el registro (log)').add_Click({ $s.Log = $true }.GetNewClosure())
+  if ($HostRemoto) { $menu.Items.Add('Cerrar las sesiones de afuera').add_Click({ $s.CerrarRemotas = $true }.GetNewClosure()) }
   $null = $menu.Items.Add('-')
   $menu.Items.Add((T 'Cerrar el panel (vuelve al pr\u00f3ximo inicio de sesi\u00f3n)')).add_Click({ $s.Salir = $true }.GetNewClosure())
   $b.ContextMenuStrip = $menu
@@ -1682,6 +1955,11 @@ function Invoke-Ciclo {
     if ($Senal.Abrir) { $Senal.Abrir = $false; Open-Ventana $Puerto $Token }
     if ($Senal.Revisar) { $Senal.Revisar = $false; foreach ($k in @($Tareas.Keys)) { Request-Tarea $k } }
     if ($Senal.Log) { $Senal.Log = $false; Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$LogPanel`"" }
+    if ($Senal.CerrarRemotas) {
+      $Senal.CerrarRemotas = $false
+      $n = Close-SesionesRemotas 'desde el icono de la bandeja'
+      Show-AvisoSeguridad 'Sesiones de afuera cerradas' ("Se cerraron $n. Para volver a entrar desde afuera hace falta la clave.")
+    }
     $ahora = Get-Date
     if (($ahora - $Ritmo.Plan).TotalMilliseconds -ge 500) { $Ritmo.Plan = $ahora; Invoke-Planificador }
     if (($ahora - $Ritmo.Trab).TotalSeconds -ge 2) { $Ritmo.Trab = $ahora; Update-Trabajos }
@@ -1714,9 +1992,23 @@ if ($viva) {
 
 $Token = New-Aleatorio 32
 $NombreCookie = "panel_media_$Puerto"
-$listener = New-Object Net.HttpListener
-$listener.Prefixes.Add("http://127.0.0.1:$Puerto/")
-try { $listener.Start() }
+function New-Escucha([bool]$conRemoto) {
+  $l = New-Object Net.HttpListener
+  $l.Prefixes.Add("http://127.0.0.1:$Puerto/")
+  # El nombre publico necesita la reserva que hace Panel-Remoto.ps1 (netsh http add urlacl, con administrador)
+  if ($conRemoto) { $l.Prefixes.Add("http://$($HostRemoto):$PuertoRemoto/") }
+  $l.Start()
+  $l
+}
+$listener = $null
+if ($HostRemoto) {
+  try { $listener = New-Escucha $true; Read-SesionesRemotas; Log "Acceso desde afuera: escuchando para $HostRemoto en el puerto $PuertoRemoto" }
+  catch {
+    Log "Acceso desde afuera apagado: no se pudo escuchar para $HostRemoto en el puerto $PuertoRemoto ($($_.Exception.Message)). Corre Acceso-Remoto.bat."
+    $HostRemoto = ''
+  }
+}
+try { if (-not $listener) { $listener = New-Escucha $false } }
 catch {
   Log "No se pudo escuchar en 127.0.0.1:$Puerto ($($_.Exception.Message)). Cambia Panel.Puerto en config.local.json si otro programa lo usa."
   if (-not $Servicio) {
@@ -1749,8 +2041,11 @@ try {
     $ctx = $listener.EndGetContext($ar)
     try { Invoke-Pedido $ctx }
     catch {
-      Log "Error en $($ctx.Request.HttpMethod) $($ctx.Request.Url.AbsolutePath): $($_.Exception.Message)"
-      try { Send-Respuesta $ctx 500 ([ordered]@{ error = $_.Exception.Message }) } catch {}
+      Log "Error en $($ctx.Request.HttpMethod) $($ctx.Request.Url.AbsolutePath) (puerto $($ctx.Request.LocalEndPoint.Port)): $($_.Exception.Message)"
+      # Hacia afuera no se muestra el detalle (rutas, nombres internos), salvo que ya haya una sesion valida
+      $detalle = $_.Exception.Message
+      if ($ctx.Request.LocalEndPoint.Port -eq $PuertoRemoto) { try { if (-not (Get-SesionRemota $ctx.Request)) { $detalle = 'Error interno' } } catch { $detalle = 'Error interno' } }
+      try { Send-Respuesta $ctx 500 ([ordered]@{ error = $detalle }) } catch {}
     }
     Invoke-Ciclo
   }

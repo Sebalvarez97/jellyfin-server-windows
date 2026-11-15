@@ -118,6 +118,23 @@ El reporte de espacio (`Reporte-espacio.html`) marca como candidato a borrar lo 
 - **Puerto fijo, sin exponer el token:** el token cambia en cada arranque y queda en `panel\estado\instancia.json` (solo lo leen el usuario, Administradores y SYSTEM). Antes de abrir la ventana, el acceso directo verifica con un desafío (HMAC del token) que quien escucha en el puerto es el panel y no otro programa.
 - **Avisos** (`Avisos: false` los apaga): un servicio caído más de 3 minutos (no en los primeros 5 del arranque), cuando vuelve, una amenaza nueva en las descargas o algo nuevo en la cuarentena de la ingesta.
 
+### Acceso desde afuera (opcional, apagado por defecto)
+
+```
+Celular ─► https://<nombre>.shares.zrok.io ─► zrok2 (en la PC) ─► 127.0.0.1:8098 ─► panel (puerto remoto)
+            capa 1: zrok (Google o usuario y clave)        capa 2: clave del panel + sesión de 30 días
+```
+
+| Qué | Cómo |
+|---|---|
+| Puerto aparte | `Panel.PuertoRemoto` (8098). Todo lo que llega ahí se trata como de internet; el puerto de la PC (8099) no cambia. |
+| Nombre público | `Panel.HostRemoto` lo pone `Acceso-Remoto.bat` → Activar, que es lo único que necesita administrador: reserva la URL en Windows (`netsh http add urlacl`, porque zrok manda el nombre público en el Host) y agrega una regla de firewall que bloquea ese puerto desde la red. Además el panel rechaza todo lo que no venga de 127.0.0.1. |
+| Clave del panel | La elegís en `Acceso-Remoto.bat` (mínimo 12 caracteres). Se guarda solo el hash PBKDF2-SHA256 (310 000 iteraciones) en `panel\estado\remoto-clave.json`. Sin ese archivo, desde afuera no entra nadie. |
+| Bloqueo | 5 claves incorrectas seguidas → 15 min, después 30, 1 h... hasta 24 h. Sobrevive a los reinicios y avisa en la bandeja. |
+| Sesión | Cookie `__Host-panel` (HttpOnly, Secure, SameSite=Lax), 30 días; en disco queda solo su hash. Se cierran todas desde el ícono de la bandeja ("Cerrar las sesiones de afuera") o con `Acceso-Remoto.bat`; cambiar la clave también las cierra. Cada entrada nueva avisa en la bandeja con la IP. |
+| Qué se puede desde afuera | Mirar todo; reiniciar Seerr o FlareSolverr; quitar amenazas; probar indexadores; regenerar la lista de candidatos; ingesta: ver motivo, reintentar, mandar a la Papelera. **Solo en casa**: lo que pide UAC (servicios, tareas, mantenimiento: nadie lo puede aceptar a distancia), borrar candidatos (borra para siempre), cambiar seeders, cerrar la copia de qBittorrent. El servidor lo chequea en cada pedido; la página solo los muestra desactivados. |
+| Encabezados | Los mismos de siempre (CSP sin scripts de afuera, sin marcos, no-store) más HSTS. Los POST exigen `Origin: https://<nombre>` y `X-Panel: 1`. |
+
 ## Por qué no todo en Docker
 
 Se probó, y funciona: los hardlinks andan desde los contenedores y el disco rinde al 80%. Pero Docker Desktop solo arranca cuando alguien inicia sesión en Windows, mientras que los servicios nativos arrancan solos después de un corte de luz. Además, la aceleración de video de Jellyfin con NVIDIA es frágil dentro de Docker en Windows. Seerr es lo único en Docker, porque no tiene versión nativa para Windows.

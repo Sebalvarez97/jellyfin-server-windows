@@ -68,6 +68,7 @@ async function api(ruta, opciones = {}) {
   try {
     r = await fetch(ruta, { credentials: 'same-origin', cache: 'no-store', ...opciones, headers: { 'X-Panel': '1', 'Content-Type': 'application/json' } });
   } catch (e) { panelCaido(); throw new Error('Sin conexión con el panel'); }
+  if (r.status === 401 && cfg.remoto) { location.href = '/entrar'; throw new Error('Hay que entrar de nuevo'); }
   if (r.status === 403) { panelCaido(); throw new Error('La sesión del panel venció'); }
   const txt = await r.text();
   let j = null;
@@ -75,7 +76,17 @@ async function api(ruta, opciones = {}) {
   if (!r.ok) throw new Error((j && j.error) || txt || `HTTP ${r.status}`);
   return j;
 }
-const accion = cuerpo => api('/api/accion', { method: 'POST', body: JSON.stringify(cuerpo) });
+// Desde afuera (por zrok) solo algunas acciones: lo que pide permiso de administrador (nadie lo puede aceptar a
+// distancia) o borra para siempre queda para la PC de casa. El panel lo vuelve a chequear del lado del servidor.
+function soloCasa(tipo, op) {
+  if (!cfg.remoto) return false;
+  const ok = cfg.accionesRemotas || [];
+  return !(ok.includes(tipo) || (op && ok.includes(`${tipo}:${op}`)));
+}
+const TITULO_CASA = 'Solo desde la PC de casa';
+const accion = cuerpo => soloCasa(cuerpo.tipo, cuerpo.op)
+  ? Promise.resolve({ ok: false, codigo: 'solo-en-casa' })
+  : api('/api/accion', { method: 'POST', body: JSON.stringify(cuerpo) });
 
 // ---------- datos de la instalacion (salen de config.local.json via /api/config) ----------
 let cfg = {
@@ -85,10 +96,29 @@ let cfg = {
   zrok: false, diasVisto: 60, umbralPct: 80, puertos: {}, web: {}
 };
 async function cargarConfig() {
+  // Desde afuera, un 401 manda a la pantalla de entrada: se sabe que es remoto por la direccion
+  if (location.hostname !== '127.0.0.1') cfg.remoto = true;
   try { cfg = { ...cfg, ...(await api('/api/config')) }; } catch { /* quedan los valores por defecto */ }
   $('#caido-bat').textContent = cfg.bat;
   const q = $('#abrir-qbit');
-  if (cfg.web.qbittorrent) { q.href = cfg.web.qbittorrent; q.hidden = false; }
+  if (cfg.web.qbittorrent && !cfg.remoto) { q.href = cfg.web.qbittorrent; q.hidden = false; }
+  if (cfg.remoto) modoRemoto();
+}
+function modoRemoto() {
+  document.body.classList.add('remoto');
+  const vence = cfg.sesionVence ? new Date(cfg.sesionVence) : null;
+  $('.barra .sub').textContent = 'Desde afuera (por zrok)' + (vence ? ` · sesión hasta el ${vence.toLocaleDateString('es-AR')}` : '');
+  $('.barra-der').prepend(h('span', { class: 'pill pill-remoto', text: 'Desde afuera' }));
+  $('.barra-der').append(h('button', { class: 'btn', text: 'Salir', onclick: salirRemoto }));
+  $('main').prepend(h('p', { class: 'nota info', text: 'Estás entrando desde afuera: podés mirar todo y hacer lo que no pide permiso de administrador ni borra para siempre. Lo demás aparece desactivado y se hace desde la PC de casa.' }));
+  const m = $('#btn-mantenimiento');
+  m.disabled = true; m.title = TITULO_CASA + ' (pide permiso de administrador)';
+  poner($('#caido > div'), h('h2', { text: 'Se perdió la conexión con el panel' }),
+    h('p', { text: 'La PC puede estar apagada, sin sesión iniciada o sin internet. Probá recargar la página en un rato.' }));
+}
+async function salirRemoto() {
+  try { await api('/salir', { method: 'POST', body: '{}' }); } catch { /* igual se va */ }
+  location.href = '/entrar';
 }
 
 // ---------- estado compartido ----------
@@ -153,7 +183,8 @@ const MENSAJES = {
   'cuenta': 'Windows no dejó cambiar la cuenta del servicio.',
   'no-es-amenaza': 'Ese torrent ya no figura como amenaza (puede que ya se haya quitado). Se recargó la lista.',
   'ingesta-no-esta': 'Ya no está en esa carpeta (quizás lo moviste a mano). La lista se actualiza en el próximo barrido de la ingesta.',
-  'cancelado': 'Se canceló: no se borró nada.'
+  'cancelado': 'Se canceló: no se borró nada.',
+  'solo-en-casa': 'Esto se hace solo desde la PC de casa (pide permiso de administrador o borra para siempre).'
 };
 async function ejecutar(clave, cuerpo, titulo, { alTerminar, mostrarSalida = false } = {}) {
   ocupados.add(clave);
@@ -249,7 +280,10 @@ function renderKpis() {
 function botonesServicio(s) {
   const b = [];
   const ocupado = k => ocupados.has(k);
-  const btn = (texto, clave, fn, primario) => h('button', { class: 'btn btn-chico' + (primario ? ' btn-primario' : ''), text: ocupado(clave) ? '…' : texto, disabled: ocupado(clave) || null, onclick: fn });
+  const btn = (texto, clave, fn, primario, tipo) => {
+    const casa = soloCasa(tipo);
+    return h('button', { class: 'btn btn-chico' + (primario && !casa ? ' btn-primario' : ''), text: ocupado(clave) ? '…' : texto, disabled: ocupado(clave) || casa || null, title: casa ? TITULO_CASA : null, onclick: fn });
+  };
   const enCasa = datos.estado ? datos.estado.reproducciones.length : 0;
   if (s.tipo === 'servicio') {
     const corriendo = s.estado === 'Running';
@@ -262,8 +296,8 @@ function botonesServicio(s) {
           s.id === 'jellyfin' && corriendo && enCasa ? h('p', { class: 'cuenta-mal', text: `Ahora hay ${plural(enCasa, 'persona mirando', 'personas mirando')}: se le${enCasa > 1 ? 's' : ''} va a cortar.` }) : null)
       });
       if (ok) ejecutar(s.id + ':svc', { tipo: 'servicio', objetivo: s.id, op }, `${s.nombre}: ${corriendo ? 'reiniciar' : 'iniciar'}`);
-    }, !corriendo));
-    if (!s.cuentaOk && s.estado !== 'NoExiste') b.push(btn('Corregir cuenta', s.id + ':cuenta', () => corregirCuenta(s.id, s.nombre, s.cuenta, s.cuentaEsperada), true));
+    }, !corriendo, 'servicio'));
+    if (!s.cuentaOk && s.estado !== 'NoExiste') b.push(btn('Corregir cuenta', s.id + ':cuenta', () => corregirCuenta(s.id, s.nombre, s.cuenta, s.cuentaEsperada), true, 'servicio'));
   }
   if (s.tipo === 'tarea') {
     const corriendo = s.estado === 'Running';
@@ -275,16 +309,17 @@ function botonesServicio(s) {
           : `Se inicia la tarea "${cfg.tareaQbit}", que lo abre con el usuario restringido ${cfg.usuarioDescargas}.` })
       });
       if (ok) ejecutar('qbit', { tipo: 'tarea', objetivo: 'qbittorrent', op: corriendo ? 'reiniciar' : 'iniciar' }, `qBittorrent: ${corriendo ? 'reiniciar' : 'iniciar'}`);
-    }, !corriendo));
-    if (s.propias && s.propias.length) b.push(btn('Cerrar copia personal', 'qbit-copia', cerrarCopiaQbit, true));
+    }, !corriendo, 'tarea'));
+    if (s.propias && s.propias.length) b.push(btn('Cerrar copia personal', 'qbit-copia', cerrarCopiaQbit, true, 'qbit-cerrar-copia'));
   }
-  if (s.tipo === 'tunel' && s.estado !== 'Running') b.push(btn('Iniciar', s.id, () => iniciarTunel(s.id, s.nombre), true));
+  if (s.tipo === 'tunel' && s.estado !== 'Running') b.push(btn('Iniciar', s.id, () => iniciarTunel(s.id, s.nombre), true, 'tarea'));
   if (s.tipo === 'contenedor') {
-    if (!s.docker) b.push(btn('Abrir Docker Desktop', 'docker', abrirDocker, true));
-    else if (s.motor && s.contenedor !== 'running') b.push(btn('Iniciar', s.id, () => contenedor(s.id, 'iniciar'), true));
-    else if (s.motor) b.push(btn('Reiniciar', s.id, () => contenedor(s.id, 'reiniciar'), s.responde === false));
+    if (!s.docker) b.push(btn('Abrir Docker Desktop', 'docker', abrirDocker, true, 'docker-abrir'));
+    else if (s.motor && s.contenedor !== 'running') b.push(btn('Iniciar', s.id, () => contenedor(s.id, 'iniciar'), true, 'contenedor'));
+    else if (s.motor) b.push(btn('Reiniciar', s.id, () => contenedor(s.id, 'reiniciar'), s.responde === false, 'contenedor'));
   }
-  if (s.web) b.push(h('a', { class: 'btn btn-chico btn-link', href: s.web, target: '_blank', rel: 'noopener', text: 'Abrir' }));
+  // Los enlaces "Abrir" van a 127.0.0.1 de la PC: desde el celular no llevan a ningun lado
+  if (s.web && !cfg.remoto) b.push(h('a', { class: 'btn btn-chico btn-link', href: s.web, target: '_blank', rel: 'noopener', text: 'Abrir' }));
   return h('div', { class: 'acciones' }, b);
 }
 async function corregirCuenta(id, nombre, actual, esperada) {
@@ -533,7 +568,7 @@ const DIAG = {
         d.faltan.length ? lista(d.faltan.map(n => `${n}: no está instalado como servicio`)) : null],
     antes: 'Los instaladores de Radarr, Sonarr, Prowlarr y Bazarr pueden volver a poner la cuenta original al actualizar (Bazarr se había instalado como LocalSystem, con control total de la PC). Sonarr una vez quedó instalado sin servicio.',
     hacer: d => d.faltan.includes('Sonarr') ? 'Si falta Sonarr: ejecutar C:\\ProgramData\\Sonarr\\bin\\ServiceInstall.exe como administrador. Para las cuentas, usar el botón.' : 'Corregir la cuenta con el botón: el panel la cambia y reinicia el servicio.',
-    acciones: d => d.mal.map(m => ['Corregir cuenta de ' + m.nombre, () => corregirCuenta(m.id, m.nombre, m.actual, m.esperada)])
+    acciones: d => d.mal.map(m => ['Corregir cuenta de ' + m.nombre, () => corregirCuenta(m.id, m.nombre, m.actual, m.esperada), 'servicio'])
   },
   puertos: {
     titulo: 'Apps internas cerradas a la red',
@@ -548,7 +583,7 @@ const DIAG = {
     detalle: d => d.propias.length ? `Hay ${plural(d.propias.length, 'copia', 'copias')} de qBittorrent abiertas con tu usuario.` : 'No hay copias abiertas con tu usuario.',
     antes: 'Si se abre qBittorrent desde el menú Inicio, arranca otra copia con tu usuario y sin la configuración del servidor: descarga con tus permisos y puede tocar tus documentos.',
     hacer: () => `Cerrar esa copia y manejar qBittorrent solo desde ${cfg.web.qbittorrent || 'su Web UI'}.`,
-    acciones: d => d.propias.length ? [['Cerrar la copia personal', cerrarCopiaQbit]] : []
+    acciones: d => d.propias.length ? [['Cerrar la copia personal', cerrarCopiaQbit, 'qbit-cerrar-copia']] : []
   },
   'qbit-conexion': {
     titulo: 'Conexión de qBittorrent',
@@ -579,7 +614,7 @@ const DIAG = {
             : lista(d.destinos.map(x => `${x.nombre}: ${x.ok ? 'responde' : 'NO responde'}`)),
     antes: 'Docker Desktop arranca solo cuando alguien inicia sesión en Windows: después de un corte de luz, Seerr queda caído hasta que alguien entra. Seerr llega a las apps por host.docker.internal; si Sonarr o Prowlarr pierden "Allowed Hosts", se corta.',
     hacer: d => (!d.docker || d.contenedor !== 'running') ? 'Abrir Docker Desktop o iniciar el contenedor con el botón.' : 'Revisar que Allowed Hosts incluya host.docker.internal en la app que no responde.',
-    acciones: d => !d.docker ? [['Abrir Docker Desktop', abrirDocker]] : (d.motor && d.contenedor !== 'running') ? [['Iniciar Seerr', () => seerr('iniciar')]] : []
+    acciones: d => !d.docker ? [['Abrir Docker Desktop', abrirDocker, 'docker-abrir']] : (d.motor && d.contenedor !== 'running') ? [['Iniciar Seerr', () => seerr('iniciar'), 'contenedor']] : []
   },
   flaresolverr: {
     titulo: 'FlareSolverr (sitios con Cloudflare)',
@@ -591,7 +626,7 @@ const DIAG = {
           d.usan.length ? h('p', { class: 'tenue chico', text: 'Lo usan: ' + d.usan.join(', ') }) : null],
     antes: 'Los indexadores con desafío de Cloudflare (dan 403 si se entra directo) solo funcionan a través de FlareSolverr. Su Chrome interno se colgó ("cannot connect to chrome") y esos indexadores quedaron en pausa en Prowlarr, Radarr y Sonarr.',
     hacer: d => !d.existe ? 'Nada.' : 'Reiniciarlo con el botón. Si vuelve a colgarse seguido, conviene actualizar la imagen o desactivar en Prowlarr los indexadores que dependen de él. Después de reiniciarlo, usar "Reintentar" en los indexadores en pausa.',
-    acciones: d => !d.existe ? [] : [[d.corriendo ? 'Reiniciar FlareSolverr' : 'Iniciar FlareSolverr', () => contenedor('flaresolverr', d.corriendo ? 'reiniciar' : 'iniciar')]]
+    acciones: d => !d.existe ? [] : [[d.corriendo ? 'Reiniciar FlareSolverr' : 'Iniciar FlareSolverr', () => contenedor('flaresolverr', d.corriendo ? 'reiniciar' : 'iniciar'), 'contenedor']]
   },
   minseeders: {
     titulo: 'Mínimo de seeders en Radarr',
@@ -601,7 +636,7 @@ const DIAG = {
     acciones: d => d.bajos.length ? [['Subir a 5', async () => {
       const ok = await confirmar({ titulo: 'Subir el mínimo de seeders a 5', boton: 'Subir a 5', cuerpo: h('div', {}, h('p', { text: 'Se cambia en Radarr:' }), lista(d.bajos.map(b => `${b.nombre}: de ${b.valor} a 5`))) });
       if (ok) ejecutar('minseeders', { tipo: 'minseeders' }, 'Mínimo de seeders en Radarr', { alTerminar: r => r.cambiados && toast('ok', 'Cambiados', r.cambiados.join(', ')) });
-    }]] : []
+    }, 'minseeders']] : []
   },
   'jellyfin-red': {
     titulo: 'Jellyfin distingue la casa de afuera',
@@ -639,7 +674,7 @@ const DIAG = {
       h('p', { class: 'tenue chico', text: `${plural(d.procesos, 'proceso', 'procesos')} zrok2 corriendo.` })],
     antes: 'Si se mata zrok a la fuerza sin borrar el share, el nombre queda ocupado; y los reintentos rápidos provocan error 429 por varios minutos. Los scripts de los túneles ya borran shares huérfanos y esperan entre intentos. Los errores de DNS vienen del router.',
     hacer: d => d.tuneles.some(t => !t.ok) ? 'Esperar unos minutos: se reconecta solo. Si no hay procesos zrok2, iniciar la tarea. No reiniciarlo en loop.' : 'Nada: los errores sueltos de reconexión son normales.',
-    acciones: d => d.procesos < d.tuneles.length ? d.tuneles.filter(t => !t.ok).map(t => ['Iniciar túnel ' + t.app, () => iniciarTunel('zrok-' + t.app.toLowerCase(), 'Túnel ' + t.app)]) : []
+    acciones: d => d.procesos < d.tuneles.length ? d.tuneles.filter(t => !t.ok).map(t => ['Iniciar túnel ' + t.app, () => iniciarTunel('zrok-' + t.app.toLowerCase(), 'Túnel ' + t.app), 'tarea']) : []
   },
   mantenimiento: {
     titulo: 'Mantenimiento automático',
@@ -694,7 +729,9 @@ function renderDiag() {
         h('summary', { text: 'Qué pasó antes y qué hacer' }),
         h('div', { class: 'bloque' }, h('b', { text: 'Ya pasó: ' }), def.antes),
         def.hacer ? h('div', { class: 'bloque' }, h('b', { text: 'Qué hacer: ' }), def.hacer(c.datos)) : null) : null,
-      acc.length ? h('div', { class: 'acciones' }, acc.map(([t, fn]) => h('button', { class: 'btn btn-chico btn-primario', text: t, onclick: fn }))) : null);
+      acc.length ? h('div', { class: 'acciones' }, acc.map(([t, fn, tipo]) => soloCasa(tipo)
+        ? h('button', { class: 'btn btn-chico', text: t, disabled: true, title: TITULO_CASA })
+        : h('button', { class: 'btn btn-chico btn-primario', text: t, onclick: fn }))) : null);
   };
   poner($('#diag'),
     problemas.length ? h('div', { class: 'diag' }, problemas.map(tarjeta)) : h('div', { class: 'todo-ok' }, h('span', { class: 'punto ok' }), 'No aparece ninguno de los problemas conocidos.'),
@@ -758,7 +795,9 @@ function renderEspacio() {
       h('span', { text: selFilas.length ? `${plural(selFilas.length, 'seleccionado', 'seleccionados')} · ${nf1.format(selGb)} GB` : 'Tildá lo que quieras borrar.' }),
       h('div', { class: 'acciones' },
         selFilas.length ? h('button', { class: 'btn btn-chico', text: 'Destildar', onclick: () => { seleccion.clear(); renderEspacio(); } }) : null,
-        h('button', { class: 'btn btn-chico btn-peligro', text: ocupados.has('borrar') ? 'Borrando…' : 'Borrar seleccionados', disabled: (!selFilas.length || ocupados.has('borrar')) || null, onclick: () => borrar(selFilas) }))),
+        soloCasa('borrar')
+          ? h('button', { class: 'btn btn-chico', text: 'Borrar seleccionados', disabled: true, title: TITULO_CASA + ': borra para siempre' })
+          : h('button', { class: 'btn btn-chico btn-peligro', text: ocupados.has('borrar') ? 'Borrando…' : 'Borrar seleccionados', disabled: (!selFilas.length || ocupados.has('borrar')) || null, onclick: () => borrar(selFilas) }))),
     e.borrados.length ? h('div', { class: 'borrados' }, h('b', { text: 'Últimos borrados: ' }), e.borrados.slice().reverse().map(b => `${b.titulo}${b.temporada ? ' T' + b.temporada : ''} (${b.gb} GB, ${fecha(b.fecha)})`).join(' · ')) : null);
   const cadaRep = cfg.panel && cfg.panel.minutos ? cfg.panel.minutos.reporte : null;
   $('#espacio-nota').textContent = e.csvFecha ? `Lista generada ${hace(e.csvFecha)} (${fecha(e.csvFecha)}) · se regenera sola ${cadaRep ? 'cada ' + cadaMin(cadaRep) : 'cada tanto'}` : 'Todavía no hay lista: tocá Regenerar lista.';
@@ -803,8 +842,13 @@ const SITUACION = {
   'en-disco': ['falla', 'Ya en disco'],
   bloqueado: ['aviso', 'Bloqueado por qBittorrent (0%)'],
   nombre: ['aviso', 'Nombre sospechoso'],
-  cola: ['aviso', 'La app no lo pudo importar']
+  cola: ['aviso', 'La app no lo pudo importar'],
+  'no-salio': ['aviso', 'Todavía no salió: probable falso'],
+  trabado: ['aviso', 'Trabado: no avanza']
 };
+const ESTADO_TORRENT = { metaDL: 'sin metadata', forcedMetaDL: 'sin metadata', stalledDL: 'sin fuentes', error: 'con error', missingFiles: 'le faltan archivos' };
+function diaTexto(s) { const d = new Date(s); return isNaN(d) ? s : d.toLocaleDateString('es-AR', { day: 'numeric', month: 'numeric', year: 'numeric' }); }
+function horasTexto(hs) { return hs >= 48 ? `${Math.round(hs / 24)} días` : `${Math.round(hs)} h`; }
 function renderAmenazas() {
   const a = datos.amenazas;
   if (!a) return;
@@ -817,6 +861,11 @@ function renderAmenazas() {
       const motivos = [];
       if (t.archivos.length) motivos.push('Trae ' + t.archivos.map(f => `${f.nombre.split(/[\\/]/).pop()} (${bytes(f.tamano)}${f.progreso ? ', ' + nf1.format(f.progreso) + '% bajado' : ''})`).join(', '));
       if (t.motivoNombre) motivos.push('El nombre dice "SelfExtract" o "password": es un truco habitual de los releases falsos.');
+      if (t.situacion === 'no-salio') motivos.push((t.cola && t.cola.app === 'radarr' ? 'Está anunciada y todavía no se estrenó' + (t.cola.sale ? ` (en cines el ${diaTexto(t.cola.sale)})` : '')
+        : t.cola && t.cola.sale ? `Sale el ${diaTexto(t.cola.sale)}` : 'Todavía no salió') + ': un release "completo" de algo que no salió suele ser falso (título normal y un .exe o .scr adentro).');
+      if (t.horasSinActividad != null && (t.situacion === 'trabado' || t.horasSinActividad >= a.horasTrabado))
+        motivos.push(`qBittorrent: ${ESTADO_TORRENT[t.estadoTorrent] || t.estadoTorrent}, ${nf1.format(t.progreso)}% bajado, ${t.semillas} semillas, sin actividad hace ${horasTexto(t.horasSinActividad)}.`);
+      if (t.cola && t.cola.indexador) motivos.push(`Vino de ${t.cola.indexador}.`);
       if (t.cola) for (const m of t.cola.mensajes) motivos.push(`${APPS[t.cola.app]}: ${m}`);
       return h('div', { class: 'aviso-item' },
         h('span', { class: 'punto ' + nivel }),
@@ -846,9 +895,9 @@ function renderAmenazas() {
       botonesIng('cuarentena', c)))));
   }
   if (!cuerpo.length) cuerpo.push(h('div', { class: 'todo-ok' }, h('span', { class: 'punto ok' }), 'No hay descargas sospechosas ni archivos peligrosos.'));
-  cuerpo.push(h('p', { class: 'tenue chico', style: { marginTop: '10px' }, text: `Se revisan los archivos de cada torrent de Radarr y Sonarr (${a.extensiones.map(x => '.' + x).join(' ')}), la carpeta ${cfg.carpetas.descargas} y lo que detectó Windows Defender dentro de la carpeta del servidor.` }));
+  cuerpo.push(h('p', { class: 'tenue chico', style: { marginTop: '10px' }, text: `Se revisan los archivos de cada torrent de Radarr y Sonarr (${a.extensiones.map(x => '.' + x).join(' ')}), lo que se bajó antes de salir, lo trabado hace más de ${horasTexto(a.horasTrabado || 48)}, la carpeta ${cfg.carpetas.descargas} y lo que detectó Windows Defender dentro de la carpeta del servidor.` }));
   poner($('#amenazas'), cuerpo);
-  $('#amenazas-nota').textContent = 'Descargas falsas o con archivos peligrosos.';
+  $('#amenazas-nota').textContent = 'Descargas falsas, trabadas o con archivos peligrosos.';
 }
 async function quitarAmenaza(t) {
   const app = t.cola ? APPS[t.cola.app] : null;
@@ -857,7 +906,8 @@ async function quitarAmenaza(t) {
     cuerpo: h('div', {},
       h('p', { class: 'recorte', text: t.nombre, title: t.nombre }),
       app
-        ? h('p', { text: `${app} lo saca de la cola, lo agrega a su lista de bloqueo (no lo vuelve a bajar), borra el torrent y sus archivos de qBittorrent, y busca otra versión.` })
+        ? h('p', { text: `${app} lo saca de la cola, lo agrega a su lista de bloqueo (no lo vuelve a bajar) y borra el torrent y sus archivos de qBittorrent. ` +
+            (t.situacion === 'no-salio' ? 'No busca otra versión ahora (traería otro falso): la agarra sola cuando salga de verdad.' : 'Después busca otra versión.') })
         : h('p', { text: 'No está en la cola de ninguna app: se borra el torrent de qBittorrent junto con sus archivos. No queda en ninguna lista de bloqueo.' }),
       t.situacion === 'en-disco' ? h('p', { class: 'cuenta-mal', text: 'Parte del archivo peligroso ya está en disco. No lo abras; después de quitarlo, conviene pasar un análisis de Windows Defender.' }) : null)
   });
@@ -866,7 +916,7 @@ async function quitarAmenaza(t) {
   ocupados.add(clave); renderAmenazas();
   try {
     const r = await accion({ tipo: 'amenaza-quitar', hash: t.hash });
-    if (r.ok) toast('ok', 'Quitado', r.modo === 'cola' ? `${APPS[r.app]} lo bloqueó y va a buscar otra versión.` : 'Se borró de qBittorrent con sus archivos.');
+    if (r.ok) toast('ok', 'Quitado', r.modo === 'cola' ? `${APPS[r.app]} lo bloqueó y ${r.espera ? 'lo va a buscar cuando salga.' : 'va a buscar otra versión.'}` : 'Se borró de qBittorrent con sus archivos.');
     else toast('error', 'No se quitó', MENSAJES[r.codigo] || r.mensaje || '');
   } catch (e) { toast('error', 'No se quitó', e.message); }
   ocupados.delete(clave);
@@ -923,7 +973,8 @@ function botonesIng(zona, x) {
   const nombre = nombreIng(x);
   const ocupado = ocupados.has(`ing:${zona}|${nombre}`);
   const b = (op, texto, peligro) => h('button', { class: 'btn btn-chico' + (peligro ? ' btn-peligro' : ''), text: texto, disabled: ocupado || null, onclick: () => accionIngesta(op, zona, nombre) });
-  return [b('abrir', 'Abrir carpeta'),
+  // "Abrir carpeta" abre el Explorador en la PC de casa: desde afuera no sirve
+  return [cfg.remoto ? null : b('abrir', 'Abrir carpeta'),
     zona === 'revisar' ? b('motivo', 'Ver motivo') : null,
     zona === 'revisar' ? b('reintentar', 'Reintentar') : null,
     b('borrar', ocupado ? 'Un momento…' : 'Borrar', true)].filter(Boolean);
