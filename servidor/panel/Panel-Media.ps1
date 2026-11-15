@@ -909,8 +909,15 @@ function Remove-Amenaza([string]$hash) {
 # La escribe el servicio de ingesta (modulo aparte). El panel solo la lee: el contenido viene de afuera
 # del panel y la interfaz lo muestra como texto. Si el archivo no existe, el modulo no esta instalado.
 $ArchIngesta = 'C:\ProgramData\MediaStack\ingesta-estado.json'
+# "Ignorar" algo de _revisar: solo lo esconde en el panel (no mueve ni borra nada). Se guarda nombre + fecha del
+# motivo: si la entrada vuelve a _revisar con otro motivo (por ejemplo, despues de reintentar), aparece de nuevo.
+$ArchIgnorados = Join-Path $DirEstado 'ingesta-ignorados.json'
+function Get-IgnoradosIngesta {
+  if (-not (Test-Path -LiteralPath $ArchIgnorados)) { return @() }
+  try { @(Get-Content -LiteralPath $ArchIgnorados -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.nombre }) } catch { @() }
+}
 function Get-Ingesta {
-  $r = [ordered]@{ generado = (Get-Date).ToString('s'); instalado = $false; ok = $false; archivo = $ArchIngesta; modificado = $null; error = ''; datos = $null }
+  $r = [ordered]@{ generado = (Get-Date).ToString('s'); instalado = $false; ok = $false; archivo = $ArchIngesta; modificado = $null; error = ''; datos = $null; ignorados = @(Get-IgnoradosIngesta) }
   if (-not (Test-Path -LiteralPath $ArchIngesta)) { return $r }
   $f = Get-Item -LiteralPath $ArchIngesta
   $r.instalado = $true
@@ -995,6 +1002,21 @@ public static class PanelPapelera {
 function Invoke-AccionIngesta([string]$op, [string]$zona, [string]$nombre) {
   $e = Resolve-EntradaIngesta $zona $nombre
   if (-not $e) { return [ordered]@{ ok = $false; codigo = 'ingesta-no-esta' } }
+  if ($op -in 'ignorar', 'dejar-de-ignorar') {
+    # La cuarentena son amenazas: no se esconden
+    if ($e.Zona -ne 'revisar') { return [ordered]@{ ok = $false; codigo = 'no-aplica' } }
+    $g = Get-Ingesta
+    $lista = @($(if ($g.ok -and $g.datos) { $g.datos.revisar | ForEach-Object { $_ } }) | Where-Object { $_ })
+    $it = $lista | Where-Object { [string]$_.nombre -eq $e.Nombre } | Select-Object -First 1
+    if (-not $it) { return [ordered]@{ ok = $false; codigo = 'ingesta-no-esta' } }
+    # Se quedan solo los que siguen en _revisar con la misma fecha (lo demas ya no existe o cambio de motivo)
+    $ign = @(Get-IgnoradosIngesta | Where-Object { $igIng = $_; $lista | Where-Object { [string]$_.nombre -eq [string]$igIng.nombre -and [string]$_.fecha -eq [string]$igIng.fecha } })
+    $ign = @($ign | Where-Object { [string]$_.nombre -ne $e.Nombre })
+    if ($op -eq 'ignorar') { $ign += [ordered]@{ nombre = $e.Nombre; fecha = [string]$it.fecha; desde = (Get-Date).ToString('s') } }
+    [IO.File]::WriteAllText($ArchIgnorados, (ConvertTo-Json -InputObject @($ign) -Depth 3), (New-Object Text.UTF8Encoding($false)))
+    Log "Ingesta: $op $($e.Nombre)"
+    return [ordered]@{ ok = $true; ignorados = @($ign) }
+  }
   switch ($op) {
     'abrir' {
       # Abre el Explorador con la entrada seleccionada: no abre ni ejecuta la entrada
@@ -1303,7 +1325,7 @@ $ArchSesionesRemotas = Join-Path $DirEstado 'remoto-sesiones.json'   # lo escrib
 $CookieRemota = '__Host-panel'      # __Host-: el navegador la exige Secure, sin dominio y en "/"
 $DiasSesion = 30
 $IntentosAntesDeBloqueo = 5
-$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar')
+$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar', 'ingesta:ignorar', 'ingesta:dejar-de-ignorar')
 $Remoto = @{ Clave = $null; ClaveFecha = [datetime]::MinValue; Generacion = 0; Sesiones = @{}; Fallos = 0; Bloqueos = 0; BloqueadoHasta = [datetime]::MinValue }
 
 function Test-AccionRemota($a) {
@@ -1877,7 +1899,9 @@ function Update-Avisos([string]$clave, [string]$json) {
       $d = $(if ($o.ok) { $o.datos } else { $null })
       $cuar = @($(if ($d) { $d.cuarentena | ForEach-Object { $_ } }) | Where-Object { $_ })
       $Resumen.Cuarentena = $cuar.Count
-      $Resumen.Revisar = @($(if ($d) { $d.revisar | ForEach-Object { $_ } }) | Where-Object { $_ }).Count
+      # Lo ignorado en el panel no cuenta para el color del icono
+      $ign = @($o.ignorados | ForEach-Object { $_ } | Where-Object { $_ })
+      $Resumen.Revisar = @($(if ($d) { $d.revisar | ForEach-Object { $_ } }) | Where-Object { $rvIng = $_; $rvIng -and -not ($ign | Where-Object { [string]$_.nombre -eq [string]$rvIng.nombre -and [string]$_.fecha -eq [string]$rvIng.fecha }) }).Count
       if (-not $d) { break }
       $actuales = [ordered]@{}
       foreach ($c in $cuar) { $actuales["i:$($c.ruta)|$($c.fecha)".ToLower()] = [string]$c.nombre }

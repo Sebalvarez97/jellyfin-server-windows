@@ -936,7 +936,7 @@ function renderResumen() {
   if (s) { avisos += s.items.filter(i => i.nivel === 'warning' || i.nivel === 'error').length + s.cola.length + s.caidas.length; }
   if (dg) { fallas += dg.chequeos.filter(c => c.estado === 'falla' || c.estado === 'error').length; avisos += dg.chequeos.filter(c => c.estado === 'aviso').length; }
   const ing = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos;
-  if (ing) { fallas += visiblesIng('cuarentena', arr(ing.cuarentena)).length; avisos += visiblesIng('revisar', arr(ing.revisar)).length; }
+  if (ing) { fallas += visiblesIng('cuarentena', arr(ing.cuarentena)).length; avisos += visiblesIng('revisar', arr(ing.revisar)).filter(r => !ignoradoIng(r)).length; }
   const p = $('#resumen');
   if (fallas) { p.className = 'pill pill-falla'; p.textContent = `${plural(fallas, 'problema', 'problemas')}${avisos ? ' · ' + plural(avisos, 'aviso', 'avisos') : ''}`; }
   else if (avisos) { p.className = 'pill pill-aviso'; p.textContent = `Funciona · ${plural(avisos, 'aviso', 'avisos')}`; }
@@ -969,17 +969,26 @@ function visiblesIng(zona, lista) {
   for (const [k, g] of ocultosIng) if (g !== gen) ocultosIng.delete(k);
   return lista.filter(x => !ocultosIng.has(`${zona}|${nombreIng(x)}`));
 }
+// "Ignorar" (solo en _revisar) esconde la entrada en el panel sin moverla: lo guarda el panel con nombre + fecha
+// del motivo, asi que si vuelve con otro motivo aparece de nuevo.
+let verIgnoradosIng = false;
+function ignoradoIng(r) {
+  const ign = datos.ingesta ? arr(datos.ingesta.ignorados) : [];
+  return ign.some(i => i.nombre === textoValor(r.nombre) && String(i.fecha || '') === String(r.fecha || ''));
+}
 function botonesIng(zona, x) {
   const nombre = nombreIng(x);
   const ocupado = ocupados.has(`ing:${zona}|${nombre}`);
+  const ign = zona === 'revisar' && ignoradoIng(x);
   const b = (op, texto, peligro) => h('button', { class: 'btn btn-chico' + (peligro ? ' btn-peligro' : ''), text: texto, disabled: ocupado || null, onclick: () => accionIngesta(op, zona, nombre) });
   // "Abrir carpeta" abre el Explorador en la PC de casa: desde afuera no sirve
   return [cfg.remoto ? null : b('abrir', 'Abrir carpeta'),
     zona === 'revisar' ? b('motivo', 'Ver motivo') : null,
-    zona === 'revisar' ? b('reintentar', 'Reintentar') : null,
+    zona === 'revisar' && !ign ? b('reintentar', 'Reintentar') : null,
+    zona === 'revisar' ? (ign ? b('dejar-de-ignorar', 'Dejar de ignorar') : b('ignorar', 'Ignorar')) : null,
     b('borrar', ocupado ? 'Un momento…' : 'Borrar', true)].filter(Boolean);
 }
-const TITULO_ING = { abrir: 'Abrir carpeta', motivo: 'Motivo', reintentar: 'Reintentar la importación', borrar: 'Mandar a la Papelera' };
+const TITULO_ING = { abrir: 'Abrir carpeta', motivo: 'Motivo', reintentar: 'Reintentar la importación', borrar: 'Mandar a la Papelera', ignorar: 'Ignorar', 'dejar-de-ignorar': 'Dejar de ignorar' };
 async function accionIngesta(op, zona, nombre) {
   const carpetaIn = hoja(cfg.panel && cfg.panel.carpetaIngesta) || 'input';
   if (op === 'reintentar' && !await confirmar({
@@ -1019,6 +1028,11 @@ async function accionIngesta(op, zona, nombre) {
     } else if (op === 'borrar') {
       ocultar();
       toast('ok', TITULO_ING[op], 'Listo: está en la Papelera de reciclaje.');
+    } else if (op === 'ignorar' || op === 'dejar-de-ignorar') {
+      if (datos.ingesta) datos.ingesta.ignorados = arr(r.ignorados);
+      toast('ok', TITULO_ING[op], op === 'ignorar'
+        ? 'Ya no aparece en "Para revisar" ni cuenta como aviso. El archivo queda donde está; lo ves con "Mostrar ignorados".'
+        : 'Vuelve a aparecer en "Para revisar".');
     } else toast('ok', TITULO_ING[op], 'Se abrió el Explorador con la entrada seleccionada.');
   } catch (e) { toast('error', TITULO_ING[op], e.message); }
   ocupados.delete(clave); renderIngesta(); renderAmenazas(); renderResumen();
@@ -1040,7 +1054,9 @@ function renderIngesta() {
   }
   if (!g.ok || !g.datos || typeof g.datos !== 'object') { poner(caja, h('p', { class: 'vacio', text: g.error || 'No se pudo leer el estado de la ingesta.' })); return; }
   const d = g.datos, sv = d.servicio || {}, tot = d.totales || {};
-  const cuar = visiblesIng('cuarentena', arr(d.cuarentena)), rev = visiblesIng('revisar', arr(d.revisar)), pend = arr(d.pendientes), ult = arr(d.ultimas);
+  const cuar = visiblesIng('cuarentena', arr(d.cuarentena)), pend = arr(d.pendientes), ult = arr(d.ultimas);
+  const revTodas = visiblesIng('revisar', arr(d.revisar));
+  const rev = revTodas.filter(r => !ignoradoIng(r)), revIgn = revTodas.filter(ignoradoIng);
   const generado = d.generado || g.modificado;
   const barrido = d.ultimoBarrido || generado;
   // Si no reescribe el estado en 3 barridos (minimo 10 min), el servicio probablemente esta detenido
@@ -1068,12 +1084,16 @@ function renderIngesta() {
       [c.motivo, arr(c.archivos).length ? 'archivos: ' + arr(c.archivos).slice(0, 5).map(textoValor).join(', ') : null].filter(Boolean).map(textoValor).join(' · '), c.fecha ? fecha(c.fecha) : '',
       botonesIng('cuarentena', c))),
     bloqueIngesta('Para revisar a mano', rev, r => itemIngesta('aviso', r.nombre, textoValor(r.motivo), r.fecha ? fecha(r.fecha) : '', botonesIng('revisar', r))),
+    revIgn.length ? h('div', { class: 'ing-bloque' },
+      h('p', { class: 'tenue chico' }, `${plural(revIgn.length, 'entrada ignorada', 'entradas ignoradas')} (los archivos quedan en _revisar) · `,
+        h('button', { class: 'btn-link', text: verIgnoradosIng ? 'Ocultar' : 'Mostrar ignorados', onclick: () => { verIgnoradosIng = !verIgnoradosIng; renderIngesta(); } })),
+      verIgnoradosIng ? h('div', { class: 'lista' }, revIgn.map(r => itemIngesta('info', r.nombre, textoValor(r.motivo), r.fecha ? fecha(r.fecha) : '', botonesIng('revisar', r)))) : null) : null,
     bloqueIngesta('Procesando', pend, p => itemIngesta('info', p.entrada, [p.estado, p.detalle].filter(Boolean).map(textoValor).join(' · '), p.desde ? 'desde ' + fecha(p.desde) : '')),
     bloqueIngesta('Últimas', ult, u => {
       const [n, t] = RESULTADO_INGESTA[String(u.resultado || '').toLowerCase()] || ['info', textoValor(u.resultado)];
       return itemIngesta(n, u.titulo || u.entrada, [u.titulo && u.entrada !== u.titulo ? u.entrada : null, u.tipo, u.detalle, u.quedo ? 'el resto quedó en ' + textoValor(u.quedo) : null].filter(Boolean).map(textoValor).join(' · '), [t, u.fecha ? fecha(u.fecha) : null].filter(Boolean).join(' · '));
     }, 8),
-    !cuar.length && !rev.length && !pend.length && !ult.length ? h('p', { class: 'vacio', text: 'Todavía no entró nada por la carpeta.' }) : null);
+    !cuar.length && !revTodas.length && !pend.length && !ult.length ? h('p', { class: 'vacio', text: 'Todavía no entró nada por la carpeta.' }) : null);
 }
 
 // ---------- tiempo real: el panel revisa en segundo plano y la pagina pregunta que hay de nuevo ----------
