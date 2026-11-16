@@ -7,3 +7,10 @@
 *.js   text eol=crlf
 *.css  text eol=crlf
 *.html text eol=crlf
+
+# Version Docker (Linux): siempre LF (un .sh con CRLF no corre)
+*.sh   text eol=lf
+*.py   text eol=lf
+*.yaml text eol=lf
+docker/.env.ejemplo text eol=lf
+docker/*.md text eol=lf

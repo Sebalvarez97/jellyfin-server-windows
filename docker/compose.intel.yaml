@@ -1,0 +1,9 @@
+# Graficos Intel (Quick Sync) o AMD (VA-API) para Jellyfin. Se activa con GPU=intel o GPU=amd en .env.
+# Es lo tipico de un mini PC (Intel N100/N150, Core con graficos integrados) o un NAS con Intel.
+# RENDER_GID es el grupo "render" del equipo (instalar.sh lo detecta: getent group render).
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-105}"

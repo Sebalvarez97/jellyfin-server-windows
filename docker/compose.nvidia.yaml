@@ -1,0 +1,17 @@
+# Placa NVIDIA para Jellyfin (NVENC/NVDEC). Se activa con GPU=nvidia en .env (instalar.sh lo agrega a COMPOSE_FILE).
+# Requisitos en el equipo: driver de NVIDIA y NVIDIA Container Toolkit
+#   https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+# Prueba rapida: docker run --rm --gpus all ubuntu nvidia-smi
+services:
+  jellyfin:
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      # "video" es la que habilita NVENC/NVDEC (por defecto solo vienen compute y utility)
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [ gpu ]

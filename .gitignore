@@ -5,6 +5,9 @@ secretos/
 *.token
 .env
 
+# Version Docker: configuracion y bases de datos de cada app (tienen API keys)
+docker/config/
+
 # Lo que generan los scripts al usarse
 *.log
 logs/

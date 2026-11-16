@@ -1,0 +1,196 @@
+# Servidor de medios completo en Docker (Linux: mini PC, NAS o servidor).
+# Se levanta con ./instalar.sh, que crea las carpetas, el .env y configura todo por API.
+#
+#   Seerr (pedir) ─► Radarr / Sonarr ◄─ Prowlarr (indexadores)
+#                        │
+#                   qBittorrent ─► /data/Descargas
+#                        │  hardlink + nombre correcto
+#                        ▼
+#              /data/Movies, /data/Shows ◄─ Bazarr (subtitulos)
+#                        │
+#                   Jellyfin (TV, celular, navegador)
+#
+# Todos los contenedores ven la MISMA carpeta en /data: por eso los hardlinks funcionan
+# (el archivo pasa a la biblioteca al instante, sin ocupar el doble).
+#
+# Seguridad:
+#  - Desde la red de la casa solo se ven Jellyfin y Seerr. Las apps de administracion se publican en
+#    IP_ADMIN (127.0.0.1 por defecto: solo desde el mismo equipo) y siempre piden usuario y clave.
+#  - Nada corre como root: todas las apps usan PUID/PGID, sin privilegios nuevos (no-new-privileges).
+#  - qBittorrent no descarga ejecutables (lo configura el instalador).
+#  - Las imagenes van con version fija: actualizar es cambiar la version aca y "docker compose pull".
+
+name: media
+
+x-comun: &comun
+  restart: unless-stopped
+  security_opt: [ "no-new-privileges:true" ]
+  networks: [ media ]
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "3" }
+
+x-lsio-env: &lsio-env
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  TZ: ${TZ:-America/Argentina/Buenos_Aires}
+  UMASK: "002"
+
+services:
+  jellyfin:
+    <<: *comun
+    image: jellyfin/jellyfin:${VERSION_JELLYFIN:-12.4}
+    container_name: jellyfin
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-America/Argentina/Buenos_Aires}
+      JELLYFIN_PublishedServerUrl: http://${IP_SERVIDOR:-127.0.0.1}:8096
+    volumes:
+      - ${CONFIG:-./config}/jellyfin:/config
+      - ${CONFIG:-./config}/jellyfin/cache:/cache
+      - ${DATOS:?Falta DATOS en .env}:/data:ro
+    ports:
+      - "8096:8096"         # web y apps
+      - "7359:7359/udp"     # las apps de la tele encuentran el servidor solas
+
+  seerr:
+    <<: *comun
+    image: ghcr.io/seerr-team/seerr:${VERSION_SEERR:-v3.5.2}
+    container_name: seerr
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-America/Argentina/Buenos_Aires}
+      LOG_LEVEL: info
+    volumes:
+      - ${CONFIG:-./config}/seerr:/app/config
+    ports:
+      - "5055:5055"
+
+  radarr:
+    <<: *comun
+    image: lscr.io/linuxserver/radarr:${VERSION_RADARR:-6.4.4}
+    container_name: radarr
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG:-./config}/radarr:/config
+      - ${DATOS:?Falta DATOS en .env}:/data
+    ports:
+      - "${IP_ADMIN:-127.0.0.1}:7878:7878"
+
+  sonarr:
+    <<: *comun
+    image: lscr.io/linuxserver/sonarr:${VERSION_SONARR:-4.0.20}
+    container_name: sonarr
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG:-./config}/sonarr:/config
+      - ${DATOS:?Falta DATOS en .env}:/data
+    ports:
+      - "${IP_ADMIN:-127.0.0.1}:8989:8989"
+
+  prowlarr:
+    <<: *comun
+    image: lscr.io/linuxserver/prowlarr:${VERSION_PROWLARR:-2.7.0}
+    container_name: prowlarr
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG:-./config}/prowlarr:/config
+    ports:
+      - "${IP_ADMIN:-127.0.0.1}:9696:9696"
+
+  bazarr:
+    <<: *comun
+    image: lscr.io/linuxserver/bazarr:${VERSION_BAZARR:-1.6.2}
+    container_name: bazarr
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG:-./config}/bazarr:/config
+      - ${DATOS:?Falta DATOS en .env}:/data
+    ports:
+      - "${IP_ADMIN:-127.0.0.1}:6767:6767"
+
+  qbittorrent:
+    <<: *comun
+    image: lscr.io/linuxserver/qbittorrent:${VERSION_QBITTORRENT:-5.3.0}
+    container_name: qbittorrent
+    environment:
+      <<: *lsio-env
+      WEBUI_PORT: "8080"
+      TORRENTING_PORT: ${PUERTO_TORRENT:-6881}
+    volumes:
+      - ${CONFIG:-./config}/qbittorrent:/config
+      # Solo ve las descargas: no puede tocar la biblioteca
+      - ${DATOS:?Falta DATOS en .env}/${CARPETA_DESCARGAS:-Descargas}:/data/${CARPETA_DESCARGAS:-Descargas}
+    ports:
+      - "${IP_ADMIN:-127.0.0.1}:8080:8080"
+      - "${PUERTO_TORRENT:-6881}:${PUERTO_TORRENT:-6881}"
+      - "${PUERTO_TORRENT:-6881}:${PUERTO_TORRENT:-6881}/udp"
+
+  # Corre una vez (lo llama instalar.sh): configura todo por API. No queda prendido.
+  configurador:
+    image: python:3.13-alpine
+    profiles: [ herramientas ]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    security_opt: [ "no-new-privileges:true" ]
+    networks: [ media ]
+    working_dir: /app
+    entrypoint: [ "python", "-I", "/app/configurar.py" ]
+    environment:
+      CARPETA_PELICULAS: ${CARPETA_PELICULAS:-Movies}
+      CARPETA_SERIES: ${CARPETA_SERIES:-Shows}
+      CARPETA_DESCARGAS: ${CARPETA_DESCARGAS:-Descargas}
+      RED_LOCAL: ${RED_LOCAL:-}
+      SUBRED_DOCKER: ${SUBRED_DOCKER:-172.30.50.0/24}
+      IP_SERVIDOR: ${IP_SERVIDOR:-127.0.0.1}
+      GPU: ${GPU:-ninguna}
+      USUARIO_ADMIN: ${USUARIO_ADMIN:-admin}
+      CLAVE_ADMIN: ${CLAVE_ADMIN:-}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+    volumes:
+      - ./configurador:/app:ro
+      - ${CONFIG:-./config}:/apps
+
+  # Acceso desde afuera de casa sin abrir puertos (opcional: perfil "zrok", ver README)
+  zrok-jellyfin:
+    <<: *comun
+    image: openziti/zrok2:${VERSION_ZROK:-2.0.9}
+    profiles: [ zrok ]
+    container_name: zrok-jellyfin
+    user: "${PUID:-1000}:${PGID:-1000}"
+    entrypoint: [ "bash", "/tunel.sh" ]
+    environment:
+      HOME: /zrok
+      ZROK2_ENABLE_TOKEN: ${ZROK_TOKEN:-}
+      ZROK2_ENVIRONMENT_NAME: media-jellyfin
+      NOMBRE: ${ZROK_NOMBRE_JELLYFIN:-}
+      DESTINO: http://jellyfin:8096
+    volumes:
+      - ./zrok/tunel.sh:/tunel.sh:ro
+      - ${CONFIG:-./config}/zrok/jellyfin:/zrok
+    depends_on: [ jellyfin ]
+
+  zrok-seerr:
+    <<: *comun
+    image: openziti/zrok2:${VERSION_ZROK:-2.0.9}
+    profiles: [ zrok ]
+    container_name: zrok-seerr
+    user: "${PUID:-1000}:${PGID:-1000}"
+    entrypoint: [ "bash", "/tunel.sh" ]
+    environment:
+      HOME: /zrok
+      ZROK2_ENABLE_TOKEN: ${ZROK_TOKEN:-}
+      ZROK2_ENVIRONMENT_NAME: media-seerr
+      NOMBRE: ${ZROK_NOMBRE_SEERR:-}
+      DESTINO: http://seerr:5055
+    volumes:
+      - ./zrok/tunel.sh:/tunel.sh:ro
+      - ${CONFIG:-./config}/zrok/seerr:/zrok
+    depends_on: [ seerr ]
+
+networks:
+  media:
+    name: media
+    ipam:
+      config:
+        - subnet: ${SUBRED_DOCKER:-172.30.50.0/24}
