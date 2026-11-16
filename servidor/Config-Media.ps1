@@ -17,7 +17,7 @@ $Predeterminado = [ordered]@{
   CuentaJellyfin   = 'NT AUTHORITY\NetworkService'       # con que cuenta quedo el servicio de Jellyfin
   Puertos          = [ordered]@{ Jellyfin = 8096; Seerr = 5055; Radarr = 7878; Sonarr = 8989; Prowlarr = 9696; Bazarr = 6767; qBittorrent = 8080 }
   Seerr            = [ordered]@{ Imagen = 'ghcr.io/seerr-team/seerr:latest'; Contenedor = 'seerr'; Volumen = 'seerr-config' }
-  Zrok             = [ordered]@{ Habilitado = $false; Exe = ''; Entorno = ''; NombreJellyfin = ''; NombreSeerr = '' }
+  Zrok             = [ordered]@{ Habilitado = $false; Exe = ''; Entorno = ''; NombreJellyfin = ''; NombreSeerr = ''; NombrePanel = '' }
   Reporte          = [ordered]@{ DiasVisto = 60; UmbralPct = 80 }
   # Panel siempre activo (panel\Panel-Media.ps1): puerto fijo en 127.0.0.1 y cada cuantos minutos revisa cada cosa.
   # HostRemoto: nombre publico de zrok del panel (vacio = sin acceso desde afuera); lo pone panel\Panel-Remoto.ps1

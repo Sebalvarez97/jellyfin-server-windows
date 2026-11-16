@@ -152,19 +152,26 @@ function Set-Bazarr($cfg) {
   if (-not (Wait-Url "http://127.0.0.1:$($script:PuertoBazarr)/" 120)) { Falla 'Bazarr no responde'; return }
   $s = Invoke-Bazarr GET 'system/settings'
   if ($s.general.use_radarr -and $s.general.use_sonarr -and $s.general.ip -eq '127.0.0.1') { Ok 'Bazarr ya configurado'; return }
-  $perfil = ConvertTo-Json -Depth 5 -Compress @(@{ profileId = 1; name = 'Latino'; cutoff = $null; originalFormat = $null; tag = $null; mustContain = @(); mustNotContain = @()
-      items = @(@{ id = 1; language = 'ea'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'False'; forced = 'False' }) })
+  # Latino primero; si no hay, espanol de Espana; si tampoco, ingles. Cutoff en latino: cuando aparece, reemplaza a los otros.
+  # audio_exclude: no baja subtitulos en espanol si el audio ya es espanol (el ingles si, por si se quiere ver en original)
+  $perfil = ConvertTo-Json -Depth 5 -Compress @(@{ profileId = 1; name = 'Latino (respaldo espanol e ingles)'; cutoff = 1; originalFormat = $null; tag = $null; mustContain = @(); mustNotContain = @()
+      items = @(@{ id = 1; language = 'ea'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'False'; forced = 'False' },
+        @{ id = 3; language = 'es'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'False'; forced = 'False' },
+        @{ id = 2; language = 'en'; audio_exclude = 'False'; audio_only_include = 'False'; hi = 'False'; forced = 'False' }) })
   # Cada par va en su propio @(): un form de un solo par se aplana en PowerShell
   $null = Invoke-Bazarr POST 'system/settings' @(
     @('settings-general-use_radarr', 'true'), @('settings-general-use_sonarr', 'true'),
     @('settings-radarr-ip', '127.0.0.1'), @('settings-radarr-port', "$($cfg.Puertos.Radarr)"), @('settings-radarr-apikey', (Get-ArrKey 'Radarr')),
     @('settings-sonarr-ip', '127.0.0.1'), @('settings-sonarr-port', "$($cfg.Puertos.Sonarr)"), @('settings-sonarr-apikey', (Get-ArrKey 'Sonarr')),
-    @('languages-enabled', 'ea'), @('languages-profiles', $perfil),
+    # languages-enabled va como pares repetidos (un JSON los deshabilita a todos)
+    @('languages-enabled', 'ea'), @('languages-enabled', 'es'), @('languages-enabled', 'en'), @('languages-profiles', $perfil),
     @('settings-general-serie_default_enabled', 'true'), @('settings-general-serie_default_profile', '1'),
     @('settings-general-movie_default_enabled', 'true'), @('settings-general-movie_default_profile', '1'),
-    @('settings-general-enabled_providers', 'embeddedsubtitles'), @('settings-general-ip', '127.0.0.1'))
+    @('settings-general-enabled_providers', 'embeddedsubtitles'), @('settings-general-enabled_providers', 'subtis'), @('settings-general-enabled_providers', 'yifysubtitles'),
+    # .sdh en vez de .hi: Jellyfin lee ".hi" como el codigo de idioma hindi
+    @('settings-general-hi_extension', 'sdh'), @('settings-general-ip', '127.0.0.1'))
   try { $null = Invoke-Bazarr POST 'system?action=restart' } catch { }
-  Ok 'Bazarr: Radarr y Sonarr conectados, perfil Latino por defecto, solo en 127.0.0.1'
+  Ok 'Bazarr: Radarr y Sonarr conectados, perfil latino > espanol > ingles por defecto, solo en 127.0.0.1'
   Add-Pendiente "Bazarr: cargar tu cuenta de OpenSubtitles.com en http://127.0.0.1:$($cfg.Puertos.Bazarr) > Settings > Providers"
 }
 
@@ -209,7 +216,43 @@ function Set-Jellyfin($cfg) {
     $null = Invoke-Api "$base/Users/$($u.Id)/Policy" POST $pol $H
   }
   Ok 'Jellyfin: redes LAN, limite remoto 4 Mbps y bloqueo tras 5 intentos'
+  Set-AceleracionJellyfin $base $H
   Add-Pendiente 'Jellyfin: reiniciarlo desde el Panel de control para aplicar los cambios de red'
+}
+
+# Aceleracion por hardware: es la razon principal para correr Jellyfin nativo en Windows.
+# Solo se configura si todavia esta en "none" (no pisa lo que el usuario haya elegido).
+function Set-AceleracionJellyfin([string]$base, [hashtable]$H) {
+  $enc = Invoke-Api "$base/System/Configuration/encoding" GET $null $H
+  if ($enc.HardwareAccelerationType -and $enc.HardwareAccelerationType -ne 'none') { Ok "Jellyfin: aceleracion por hardware ya configurada ($($enc.HardwareAccelerationType))"; return }
+  $gpus = @(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
+  $nvidia = $gpus | Where-Object { $_ -match 'NVIDIA' } | Select-Object -First 1
+  $intel = $gpus | Where-Object { $_ -match 'Intel' } | Select-Object -First 1
+  $amd = $gpus | Where-Object { $_ -match 'AMD|Radeon' } | Select-Object -First 1
+  if ($nvidia) {
+    # NVDEC: GTX 16 / RTX 20 en adelante decodifican VP9; RTX 30 en adelante, tambien AV1
+    $dec = @('h264', 'hevc', 'mpeg2video', 'vc1')
+    if ($nvidia -match 'RTX|GTX 16') { $dec += 'vp9' }
+    if ($nvidia -match 'RTX (A|[3-9]\d{3})') { $dec += 'av1' }
+    $tipo = 'nvenc'; $placa = $nvidia
+    $enc.EnableEnhancedNvdecDecoder = $true
+  }
+  elseif ($intel) { $tipo = 'qsv'; $placa = $intel; $dec = @('h264', 'hevc', 'mpeg2video', 'vc1', 'vp9') }
+  elseif ($amd) { $tipo = 'amf'; $placa = $amd; $dec = @('h264', 'hevc') }
+  else { Info 'Jellyfin: no se encontro placa de video compatible; convierte video con el procesador'; return }
+  Invoke-Cambio "Jellyfin: aceleracion por hardware $tipo ($placa)" {
+    $enc.HardwareAccelerationType = $tipo
+    $enc.EnableHardwareEncoding = $true
+    $enc.HardwareDecodingCodecs = $dec
+    $enc.EnableDecodingColorDepth10Hevc = $true
+    $enc.EnableDecodingColorDepth10Vp9 = $true
+    # Convierte HDR a SDR en la placa, para las teles y celulares que no tienen HDR
+    $enc.EnableTonemapping = $true
+    # H.264 de salida: lo reproduce cualquier tele; HEVC/AV1 quedan apagados por compatibilidad
+    $enc.AllowHevcEncoding = $false; $enc.AllowAv1Encoding = $false
+    $null = Invoke-Api "$base/System/Configuration/encoding" POST $enc $H
+    Ok "Jellyfin: aceleracion por hardware $tipo, decodifica $($dec -join ', ')"
+  }
 }
 
 # --- Seerr (Docker Desktop) ---

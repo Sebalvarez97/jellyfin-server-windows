@@ -4,6 +4,10 @@
 $script:ExtSubtitulos = 'srt,ass,ssa,sub,idx,vtt'
 $script:RegexEspanol = '\b(LATINO|LATAM|CASTELLANO|SPANISH|ESPA(N|' + [char]0xD1 + ')OL|ESP|SPA)\b'
 $script:RegexMulti = '\b(MULTi(\d+)?|DUAL([ ._-]?AUDIO)?)\b'
+# Audio descriptivo (narracion para personas ciegas): se rechaza, porque suele venir como unica pista en ingles
+$script:RegexAudioDescriptivo = '\bAudio[ ._-]?Descri(ption|ptive)\b|\bDescriptive[ ._-]?Audio\b'
+# Releases falsos: comprimidos o ejecutables con titulo normal (suelen aparecer para episodios que todavia no salieron)
+$script:RegexFalso = 'SelfExtract|Self[ ._-]?Extract|\.(zip|rar|7z|exe|scr|lnk|bat|cmd|msi|iso)\s*$|\bPassword(ed)?\b'
 
 function Set-HostArr([string]$app, [string]$usuario, [Security.SecureString]$clave) {
   $h = Arr $app GET 'config/host'
@@ -94,6 +98,8 @@ function Set-CustomFormatsArr([string]$app) {
     'Doblada sin original'    = @((New-Spec $esq 'LanguageSpecification' 'NO incluye el idioma original' $original $true $true),
                                   (New-Spec $esq 'ReleaseTitleSpecification' 'Espanol o latino en el titulo' $script:RegexEspanol $true),
                                   (New-Spec $esq 'ReleaseTitleSpecification' 'NO es MULTi ni DUAL' $script:RegexMulti $true $true))
+    'Audio descriptiva'       = @((New-Spec $esq 'ReleaseTitleSpecification' 'Audio Description en el titulo' $script:RegexAudioDescriptivo $true))
+    'Falso o ejecutable'      = @((New-Spec $esq 'ReleaseTitleSpecification' 'Archivo comprimido o ejecutable en el titulo' $script:RegexFalso $true))
   }
   if ($app -eq 'radarr') { $defs['4K'] = @((New-Spec $esq 'ResolutionSpecification' 'Resolucion 2160p' 2160 $true)) }
   $existentes = @(Arr $app GET 'customformat')
@@ -121,7 +127,9 @@ function Set-GrupoCalidad($perfil, [int[]]$resoluciones, [int]$idGrupo, [string]
 
 function Set-PerfilesArr([string]$app) {
   $cfs = @(Arr $app GET 'customformat')
-  $puntos = @{ 'Multi-audio con espanol' = 150; 'Original + espanol' = 150; 'Latino' = 100; 'Doblada sin original' = -300; '4K' = 0 }
+  # minFormatScore -1000: "Audio descriptiva" (-5000) y "Falso o ejecutable" (-10000) quedan siempre rechazados
+  $puntos = @{ 'Multi-audio con espanol' = 150; 'Original + espanol' = 150; 'Latino' = 100; 'Doblada sin original' = -300; '4K' = 0
+    'Audio descriptiva' = -5000; 'Falso o ejecutable' = -10000 }
   $perfiles = @(Arr $app GET 'qualityprofile')
 
   # Radarr: perfil "Mejor disponible" (1080p y 4K en un solo grupo; el 4K suma poco)

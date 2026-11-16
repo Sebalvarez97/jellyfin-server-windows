@@ -19,6 +19,10 @@ Casi todos vienen de detalles de Windows o de versiones nuevas de las apps. Si a
 | Radarr | Elige un 4K que nunca baja | Los seeders que informan los indexadores públicos son viejos o inflados | Mínimo de 5 seeders en Radarr; quitar de la cola con "bloquear" |
 | Radarr/Sonarr | Vuelve a bajar lo mismo por un "REPACK" | Por defecto los repacks cuentan como mejora | Media Management → Propers and Repacks: Do not Prefer |
 | Radarr/Sonarr | Reemplaza por una versión doblada a otro idioma | Un Custom Format premiaba cualquier DUAL/MULTi | "Multi-audio con español" exige que uno de los idiomas sea español |
+| Radarr/Sonarr | Un episodio queda con una sola pista en inglés que narra lo que pasa | Release con audio descriptivo (para personas ciegas) | Custom Format "Audio descriptiva" (−5000): se rechaza. Para reemplazar uno ya bajado: buscar el episodio a mano en Sonarr |
+| Radarr/Sonarr | En la cola aparece un episodio que todavía no salió, trabado o "sin metadata" | Release falso: nombre normal y adentro un `.exe`/`.scr` o un comprimido | Custom Format "Falso o ejecutable" (−10000). Quitarlo de la cola con "bloquear" y "quitar del cliente"; qBittorrent ya no baja el ejecutable |
+| Bazarr/Jellyfin | Un subtítulo para sordos figura como "hindi" | Bazarr lo guardaba como `.hi.srt` y Jellyfin lee `hi` como hindi | Bazarr → Settings → Subtitles → extensión `sdh` (el instalador ya lo deja así). Renombrar los `.hi.srt` existentes a `.sdh.srt` |
+| Jellyfin | Un 4K se corta o la PC se pone lenta al verlo | Decodifica HEVC con el procesador: falta en "Decodificar por hardware" | Panel de control → Reproducción → Transcodificación: tildar HEVC, VP9 y HEVC 10 bits (ver ARQUITECTURA.md) |
 | Seerr | Muestra "Disponible" algo sin archivos | Su escaneo de Sonarr marca mal el estado | Confiar en lo que muestra Jellyfin |
 | Seerr | No responde después de reiniciar | Docker Desktop no arrancó (desactivado al inicio, o nadie inició sesión) | Configuración → Aplicaciones → Inicio → Docker Desktop |
 | Bazarr | No encuentra subtítulos en latino | En 1.6 ya no existen Subdivx ni Podnapisi | Cuenta en OpenSubtitles.com |

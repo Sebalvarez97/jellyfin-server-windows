@@ -14,13 +14,25 @@
    5. La arranca y verifica que el servicio responda desde internet.
   Se puede volver a ejecutar sin problema (por ejemplo despues de actualizar zrok2).
   El nombre reservado, zrok2.exe y el entorno salen de config.local.json (seccion Zrok).
+
+  Servicios conocidos: Jellyfin, Seerr y Panel (el puerto remoto del panel, ver docs\ARQUITECTURA.md).
+  Cualquier otra app: -Servicio MiApp -Nombre <nombre reservado> -Destino http://127.0.0.1:<puerto>
+  (opcional -RutaPrueba / -Esperado para verificar).
+
+  Primera barrera de zrok (opcional, antes de llegar a la app):
+   -ConGoogle  zrok pide entrar con Google y solo deja pasar el email que escribis (recomendado para el panel:
+               tiene la verificacion en dos pasos de Google y no se puede adivinar).
+   -ConClave   zrok pide usuario y contrasena (los escribis vos aca; quedan en el script del tunel).
+  Jellyfin y Seerr van sin barrera: las apps de la tele y del celular no saben pasar por el login de zrok.
 #>
 param(
-  [ValidateSet('Jellyfin', 'Seerr')][string]$Servicio = 'Jellyfin',
+  [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Servicio = 'Jellyfin',
   [string]$Nombre,
   [string]$Destino,
   [string]$RutaPrueba,
   [string]$Esperado,
+  [switch]$ConGoogle,
+  [switch]$ConClave,
   [string]$Base = 'C:\ProgramData\zrok',
   [string]$Exe,
   [string]$Entorno
@@ -31,15 +43,19 @@ $ErrorActionPreference = 'Stop'
 $porServicio = @{
   Jellyfin = @{ Nombre = $cfg.Zrok.NombreJellyfin; Puerto = $cfg.Puertos.Jellyfin; Prueba = '/System/Info/Public'; Esperado = '"ServerName"' }
   Seerr    = @{ Nombre = $cfg.Zrok.NombreSeerr;    Puerto = $cfg.Puertos.Seerr;    Prueba = '/api/v1/status';      Esperado = 'version' }
+  Panel    = @{ Nombre = $cfg.Zrok.NombrePanel;    Puerto = $cfg.Panel.PuertoRemoto; Prueba = '/';                  Esperado = '' }
 }
-$d = $porServicio[$Servicio]
+# Otras apps: sin valores por defecto, nombre y destino son obligatorios; se verifica que "/" responda
+$d = $(if ($porServicio.ContainsKey($Servicio)) { $porServicio[$Servicio] } else { @{ Prueba = '/'; Esperado = '' } })
 if (-not $Nombre) { $Nombre = $d.Nombre }
-if (-not $Destino) { $Destino = "http://127.0.0.1:$($d.Puerto)" }
+if (-not $Destino -and $d.Puerto) { $Destino = "http://127.0.0.1:$($d.Puerto)" }
+if (-not $Destino) { throw "Falta -Destino para $Servicio (por ejemplo -Destino http://127.0.0.1:3000)" }
 if (-not $RutaPrueba) { $RutaPrueba = $d.Prueba }
 if (-not $Esperado) { $Esperado = $d.Esperado }
 if (-not $Exe) { $Exe = $cfg.Zrok.Exe }
 if (-not $Entorno) { $Entorno = $cfg.Zrok.Entorno }
-if (-not $Nombre) { throw "Falta el nombre reservado de zrok para $Servicio (Zrok.Nombre$Servicio en config.local.json)" }
+if (-not $Nombre) { throw "Falta el nombre reservado de zrok para $Servicio (-Nombre, o Zrok.Nombre$Servicio en config.local.json)" }
+if ($ConGoogle -and $ConClave) { throw 'Elegi -ConGoogle o -ConClave, no los dos.' }
 $tarea = "zrok $Servicio"
 $home2 = Join-Path $Base 'home'
 $script = Join-Path $Base "tunel-$Nombre.ps1"
@@ -50,6 +66,20 @@ function Paso([string]$t) { Write-Host ''; Write-Host "== $t" -ForegroundColor C
 # "SI", "si", "SI" con tilde... (sin tildes para comparar)
 function Test-Si([string]$r) { ($r.Trim().Normalize('FormD') -replace '\p{Mn}', '').ToUpper() -eq 'SI' }
 
+function Get-Plano([Security.SecureString]$s) {
+  $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
+  try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+}
+
+# Una redireccion al login de Google, o un 401 del usuario y clave de zrok, demuestran que el tunel esta arriba
+function Test-Barrera($resp) {
+  if (-not $resp) { return $false }
+  $codigo = [int]$resp.StatusCode
+  if ($ConGoogle) { return $codigo -in 301, 302, 303, 307, 308 -and [string]$resp.Headers['Location'] -match 'oauth|google|auth' }
+  if ($ConClave) { return $codigo -eq 401 }
+  $false
+}
+
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Hay que ejecutarlo como administrador (usa el .bat).'
@@ -59,7 +89,29 @@ if (-not (Test-Path -LiteralPath (Join-Path $Entorno 'environment.json'))) { thr
 
 Write-Host "Esto va a publicar $Servicio ($Destino) en $url mediante zrok,"
 Write-Host "como tarea programada '$tarea' que arranca con Windows usando la cuenta LocalService."
+if ($ConGoogle) { Write-Host 'zrok va a pedir entrar con Google y solo va a dejar pasar el email que escribas.' }
+if ($ConClave) { Write-Host 'zrok va a pedir usuario y contrasena antes de mostrar la app.' }
 if (-not (Test-Si (Read-Host 'Escribi SI para continuar'))) { Write-Host 'Cancelado. No se cambio nada.'; return }
+
+$authArg = ''
+if ($ConGoogle) {
+  Paso 'Cuenta de Google que puede entrar'
+  $e1 = (Read-Host 'Email de Google (el de tu celular)').Trim().ToLower()
+  $e2 = (Read-Host 'Repetilo').Trim().ToLower()
+  if ($e1 -ne $e2) { throw 'Los emails no coinciden. No se cambio nada.' }
+  # Exacto: sin comodines, asi el patron solo coincide con ese email
+  if ($e1 -notmatch '^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$') { throw "Email invalido: '$e1'. No se cambio nada." }
+  $authArg = " --oauth-provider google --oauth-email-domain '" + $e1 + "'"
+}
+if ($ConClave) {
+  Paso 'Usuario y contrasena para entrar a la app'
+  $u = Read-Host 'Usuario'
+  $p1 = Read-Host 'Contrasena (no se muestra)' -AsSecureString
+  $p2 = Read-Host 'Repetila' -AsSecureString
+  if ((Get-Plano $p1) -cne (Get-Plano $p2)) { throw 'Las contrasenas no coinciden. No se cambio nada.' }
+  if ($u -notmatch '^[^:\s'']+$' -or (Get-Plano $p1) -match "[:\s']") { throw "Usuario y contrasena no pueden tener espacios, ':' ni comillas simples." }
+  $authArg = " --basic-auth '" + $u + ':' + (Get-Plano $p1) + "'"
+}
 
 # --- 1. Frenar solo el tunel de este servicio ---
 Paso "1. Frenar el tunel anterior de $Servicio"
@@ -108,7 +160,7 @@ while (`$true) {
   }
   Log "iniciando tunel $url -> $Destino"
   `$inicio = Get-Date
-  & `$zrok share public '$Destino' -n 'public:$Nombre' --headless 2>&1 | ForEach-Object { "`$_" } | Out-File `$log -Append -Encoding utf8
+  & `$zrok share public '$Destino' -n 'public:$Nombre' --headless$authArg 2>&1 | ForEach-Object { "`$_" } | Out-File `$log -Append -Encoding utf8
   `$codigo = `$LASTEXITCODE
   # Si anduvo un buen rato se reintenta enseguida; si falla al toque, cada vez se espera mas (zrok pide backoff)
   if (((Get-Date) - `$inicio).TotalMinutes -ge 10) { `$espera = 30 } else { `$espera = [Math]::Min(`$espera * 2, 900) }
@@ -137,9 +189,16 @@ $ok = $false
 for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
   Start-Sleep -Seconds 3
   try {
-    $r = Invoke-WebRequest "$url$RutaPrueba" -UseBasicParsing -TimeoutSec 10 -UserAgent 'curl/8'
-    $ok = $r.Content -match $Esperado
-  } catch { }
+    if ($ConGoogle) {
+      $r = Invoke-WebRequest "$url$RutaPrueba" -UseBasicParsing -TimeoutSec 10 -UserAgent 'curl/8' -MaximumRedirection 0 -ErrorAction SilentlyContinue
+      $ok = Test-Barrera $r
+    }
+    else {
+      $r = Invoke-WebRequest "$url$RutaPrueba" -UseBasicParsing -TimeoutSec 10 -UserAgent 'curl/8'
+      $ok = $r.Content -match $Esperado
+    }
+  }
+  catch { $ok = Test-Barrera $_.Exception.Response }
 }
 Write-Host ''
 if ($ok) { Write-Host "Listo. $Servicio responde en $url" -ForegroundColor Green }

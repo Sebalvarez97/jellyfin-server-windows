@@ -27,7 +27,7 @@ Una PC con Windows funciona como servidor de películas y series para la casa. A
 | Prowlarr | Indexadores | 9696 | `127.0.0.1` | Servicio, LocalService |
 | qBittorrent | Descargas | 8080 | `127.0.0.1` | Usuario restringido (`media`), tarea programada |
 | Bazarr | Subtítulos | 6767 | `127.0.0.1` | Servicio, LocalService |
-| zrok (opcional) | Acceso desde fuera de casa | — | Túnel saliente | Tareas programadas, LocalService |
+| zrok (opcional) | Acceso desde fuera de casa (Jellyfin, Seerr y el panel) | — | Túnel saliente | Tareas programadas, LocalService |
 | Ingesta | Importa lo que se pega en `input`, vía Radarr/Sonarr | — | — | Tarea programada "Media - Ingesta", LocalService |
 
 ## Carpetas
@@ -57,15 +57,28 @@ Radarr y Sonarr deciden el idioma por el **nombre del release**, con *Custom For
 | Latino | Idioma "Spanish (Latino)" o `LATINO`/`LATAM` en el nombre | +100 |
 | 4K | 2160p (solo en "Mejor disponible") | +50 |
 | Doblada sin original | Español sin el idioma original y sin `MULTi`/`DUAL` | −300 |
+| Audio descriptiva | `Audio Description` / `Descriptive Audio` en el nombre (narración para personas ciegas, casi siempre como única pista en inglés) | −5000 |
+| Falso o ejecutable | El nombre termina en `.exe`, `.scr`, `.zip`, `.rar`, `.iso`… o dice `SelfExtract` / `Password` | −10000 |
 
 Resultado: original o dual con español > 4K > doblada sin original. Las dobladas quedan como último recurso. Si después aparece una versión mejor por **100 puntos o más**, la reemplaza sola.
+
+Los perfiles tienen un mínimo de −1000 puntos, así que los dos últimos **se rechazan siempre**. Los falsos suelen aparecer para episodios que todavía no se emitieron: llevan un nombre normal (`Serie.S03E10.1080p...`) y adentro traen un ejecutable o un comprimido. Si alguno igual se descarga, qBittorrent no baja los ejecutables, y el panel lo muestra en **Amenazas**.
 
 Otros ajustes de los perfiles:
 - **Sin Remux:** pesan de 30 a 60 GB por película.
 - **Repacks:** no se consideran mejora.
 - **Seeders:** Radarr pide 5 como mínimo, para no elegir un 4K que figura con seeders pero está muerto.
 
-Si el audio no está en español, Bazarr baja subtítulos en latino: perfil `ea` y proveedor OpenSubtitles.com, con la cuenta del dueño.
+Si el audio no está en español, Bazarr baja subtítulos con el perfil **"Latino (respaldo español e inglés)"**:
+
+| Orden | Idioma | Cuándo |
+|---|---|---|
+| 1 | Español latino (`ea`) | Siempre que exista. Es el *cutoff*: cuando aparece, reemplaza a los otros. |
+| 2 | Español (`es`) | Si no hay latino |
+| 3 | Inglés (`en`) | Si no hay ninguno en español. También cuando el audio ya es español, por si se quiere ver en original. |
+
+- **Proveedores:** subtítulos incluidos en el archivo, Subtis, YIFY y OpenSubtitles.com (con la cuenta del dueño).
+- **Para sordos:** los subtítulos llevan la extensión `.sdh` y no `.hi`, porque Jellyfin lee `.hi` como el código del idioma hindi.
 
 ## Seguridad
 
@@ -129,12 +142,32 @@ Celular ─► https://<nombre>.shares.zrok.io ─► zrok2 (en la PC) ─► 12
 |---|---|
 | Puerto aparte | `Panel.PuertoRemoto` (8098). Todo lo que llega ahí se trata como de internet; el puerto de la PC (8099) no cambia. |
 | Nombre público | `Panel.HostRemoto` lo pone `Acceso-Remoto.bat` → Activar, que es lo único que necesita administrador: reserva la URL en Windows (`netsh http add urlacl`, porque zrok manda el nombre público en el Host) y agrega una regla de firewall que bloquea ese puerto desde la red. Además el panel rechaza todo lo que no venga de 127.0.0.1. |
+| Túnel y capa 1 | `Tunel-zrok.ps1 -Servicio Panel -Nombre <nombre reservado> -ConGoogle`: zrok pide entrar con Google y solo deja pasar el email exacto que escribís (con verificación en dos pasos). Alternativa: `-ConClave`, usuario y contraseña de zrok. |
 | Clave del panel | La elegís en `Acceso-Remoto.bat` (mínimo 12 caracteres). Se guarda solo el hash PBKDF2-SHA256 (310 000 iteraciones) en `panel\estado\remoto-clave.json`. Sin ese archivo, desde afuera no entra nadie. |
 | Bloqueo | 5 claves incorrectas seguidas → 15 min, después 30, 1 h... hasta 24 h. Sobrevive a los reinicios y avisa en la bandeja. |
 | Sesión | Cookie `__Host-panel` (HttpOnly, Secure, SameSite=Lax), 30 días; en disco queda solo su hash. Se cierran todas desde el ícono de la bandeja ("Cerrar las sesiones de afuera") o con `Acceso-Remoto.bat`; cambiar la clave también las cierra. Cada entrada nueva avisa en la bandeja con la IP. |
 | Qué se puede desde afuera | Mirar todo; reiniciar Seerr o FlareSolverr; quitar amenazas; probar indexadores; regenerar la lista de candidatos; ingesta: ver motivo, reintentar, mandar a la Papelera. **Solo en casa**: lo que pide UAC (servicios, tareas, mantenimiento: nadie lo puede aceptar a distancia), borrar candidatos (borra para siempre), cambiar seeders, cerrar la copia de qBittorrent. El servidor lo chequea en cada pedido; la página solo los muestra desactivados. |
 | Encabezados | Los mismos de siempre (CSP sin scripts de afuera, sin marcos, no-store) más HSTS. Los POST exigen `Origin: https://<nombre>` y `X-Panel: 1`. |
 
-## Por qué no todo en Docker
+## Aceleración de video (Jellyfin)
 
-Se probó, y funciona: los hardlinks andan desde los contenedores y el disco rinde al 80%. Pero Docker Desktop solo arranca cuando alguien inicia sesión en Windows, mientras que los servicios nativos arrancan solos después de un corte de luz. Además, la aceleración de video de Jellyfin con NVIDIA es frágil dentro de Docker en Windows. Seerr es lo único en Docker, porque no tiene versión nativa para Windows.
+Jellyfin convierte en vivo lo que el dispositivo no puede reproducir: HEVC o AV1 en una tele vieja, HDR en una pantalla SDR, subtítulos en imagen (PGS) o el límite de 4 Mbps de afuera. Con la placa de video lo hace sin cargar el procesador (ver "Por qué Windows" en el README). El instalador lo configura solo, si todavía está en "ninguna":
+
+| Ajuste (Panel de control → Reproducción → Transcodificación) | Valor con NVIDIA |
+|---|---|
+| Aceleración por hardware | NVIDIA NVENC |
+| Decodificar por hardware | H.264, HEVC, MPEG-2, VC-1 y VP9 (GTX 16 / RTX 20 o más nueva). AV1 solo en RTX 30 o más nueva. |
+| HEVC 10 bits y VP9 10 bits | Activados (los 4K HDR son HEVC 10 bits) |
+| Decodificador NVDEC mejorado | Activado |
+| Tone mapping | Activado (bt2390): HDR → SDR en la placa |
+| Codificar en HEVC / AV1 | Desactivado: la salida en H.264 la reproduce cualquier tele |
+
+Si un formato no figura en "Decodificar por hardware", Jellyfin lo decodifica con el procesador aunque la placa pueda hacerlo. Es el caso típico de los 4K HEVC: vale la pena revisar esa lista.
+
+Con Intel usa Quick Sync (`qsv`); con AMD, AMF en Windows o VA-API en Linux.
+
+## Por qué no todo en Docker (en Windows)
+
+Se probó, y funciona: los hardlinks andan desde los contenedores y el disco rinde al 80%. Pero Docker Desktop solo arranca cuando alguien inicia sesión en Windows, mientras que los servicios nativos arrancan solos después de un corte de luz. Además, NVENC dentro de Docker en Windows depende de que coincidan el driver, WSL2 y Docker Desktop. En la PC de referencia funcionó (`h264_nvenc` dentro de la imagen de Jellyfin, 16/11/2026), pero cualquier actualización de una de las tres piezas puede romperlo, y nativo no hay nada que coincidir. Seerr es lo único en Docker, porque no tiene versión nativa para Windows.
+
+En **Linux** la cuenta da al revés: Docker arranca con el sistema y la placa pasa directo a los contenedores (`/dev/dri` para Intel/AMD, NVIDIA Container Toolkit para NVIDIA). Para un mini PC, un NAS o un servidor dedicado está la versión Docker: [`docker/README.md`](../docker/README.md). Tiene la misma configuración de idioma, filtros y subtítulos, armada por `docker/configurador/configurar.py`. El panel y la ingesta todavía son solo para Windows.

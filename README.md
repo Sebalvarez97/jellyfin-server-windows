@@ -1,6 +1,20 @@
 # jellyfin-server-windows
 
-Servidor de películas y series para la casa, en una PC con Windows. Alguien pide un título desde el celular o la TV, y el servidor lo busca, lo descarga, lo ordena con el nombre correcto, le agrega subtítulos en español si hace falta, y aparece listo para ver en Jellyfin. Todo arranca solo con Windows, se mantiene solo y se controla desde un panel.
+Servidor de películas y series para la casa. Alguien pide un título desde el celular o la tele, y el servidor:
+
+1. lo busca y lo descarga;
+2. lo guarda con el nombre correcto;
+3. le agrega subtítulos en español si hace falta;
+4. lo deja listo para ver en Jellyfin.
+
+Todo arranca solo, se mantiene solo y se controla desde un panel.
+
+Hay dos versiones con la misma configuración:
+
+| Versión | Para quién | Dónde |
+|---|---|---|
+| **Windows nativo** | Una PC con Windows, idealmente con placa NVIDIA, que además se usa para otras cosas | Este README |
+| **Docker** | Un mini PC con Linux, un NAS o un servidor dedicado | [`docker/README.md`](docker/README.md) |
 
 ```
  Seerr (pedir) ──► Radarr / Sonarr ◄── Prowlarr (indexadores)
@@ -10,7 +24,7 @@ Servidor de películas y series para la casa, en una PC con Windows. Alguien pid
                         ▼
               Biblioteca ◄── Bazarr (subtítulos)
                         │
-                   Jellyfin (ver: TV, celular, navegador)
+                   Jellyfin (ver: tele, celular, navegador) ◄── placa de video (NVENC)
 ```
 
 | Pieza | Para qué |
@@ -20,34 +34,72 @@ Servidor de películas y series para la casa, en una PC con Windows. Alguien pid
 | [Radarr](https://radarr.video) / [Sonarr](https://sonarr.tv) | Buscan, descargan y ordenan películas y series |
 | [Prowlarr](https://prowlarr.com) | Administra los indexadores y los comparte |
 | [qBittorrent](https://www.qbittorrent.org) | Cliente de descarga |
-| [Bazarr](https://www.bazarr.media) | Subtítulos en español latino |
-| [zrok](https://zrok.io) (opcional) | Acceso desde fuera de casa sin abrir puertos |
+| [Bazarr](https://www.bazarr.media) | Subtítulos: latino, con respaldo en español e inglés |
+| [zrok](https://zrok.io) (opcional) | Acceso desde fuera de casa sin abrir puertos (sirve con CGNAT) |
+
+## Por qué Windows: la placa de video NVIDIA
+
+Jellyfin manda el archivo tal cual siempre que puede. Cuando el dispositivo no lo puede reproducir, lo **convierte en vivo** (transcodifica). Pasa seguido:
+
+- La tele no soporta HEVC (x265) o AV1, que son los formatos de casi todos los 4K.
+- La pantalla no es HDR y hay que convertir los colores para que no se vean lavados (*tone mapping*).
+- Los subtítulos son imágenes (PGS de Blu-ray) y hay que dibujarlos sobre el video.
+- Se mira desde afuera de casa, con un límite de 4 Mbps.
+
+Convertir un 4K HEVC HDR con el procesador es muy pesado: un Core i7 de escritorio llega justo para uno, al 100%. Una placa NVIDIA tiene chips dedicados, **NVDEC** para decodificar y **NVENC** para codificar, que lo hacen sin tocar el procesador, varios a la vez y con el tone mapping en la placa.
+
+| | Procesador | Placa NVIDIA (NVENC/NVDEC) |
+|---|---|---|
+| 4K HEVC HDR → 1080p para la tele | Uno a la vez, con el procesador al máximo | Varios a la vez, el procesador queda libre |
+| Tone mapping HDR → SDR | Muy lento | En la placa |
+| La PC mientras tanto | Se pone lenta, ventiladores al máximo | Se puede seguir usando, jugar incluido |
+
+En Windows esto anda **sin nada extra**: Jellyfin usa el mismo driver de NVIDIA que ya tenés para jugar.
+
+En Docker sobre Windows la placa tiene que pasar por WSL2 y por el runtime de NVIDIA. Puede andar (en la PC de referencia, NVENC funcionó dentro de un contenedor), pero cada actualización del driver, de WSL o de Docker Desktop puede romperlo. Además, Docker Desktop solo arranca cuando alguien inicia sesión.
+
+Por eso esta versión corre **nativa en Windows**, como servicios que arrancan solos aunque nadie inicie sesión.
+
+Qué decodifica cada generación de NVIDIA (el instalador lo configura solo según la placa):
+
+| Placa | H.264 | HEVC 8/10 bits | VP9 | AV1 |
+|---|---|---|---|---|
+| GTX 10 (Pascal) | ✅ | ✅ | parcial | ❌ |
+| GTX 16 / RTX 20 (Turing) | ✅ | ✅ | ✅ | ❌ |
+| RTX 30 / 40 / 50 | ✅ | ✅ | ✅ | ✅ |
+
+La salida queda en H.264, que reproduce cualquier tele. Sin placa NVIDIA también funciona: el instalador usa Intel Quick Sync o AMD si los encuentra, y si no, el procesador.
 
 ## Lo que hace distinto a este proyecto
 
-- **Nativo en Windows**, como servicios que arrancan solos aunque nadie inicie sesión. Solo Seerr usa Docker Desktop.
+- **Aprovecha la placa de video** para convertir video en vivo (ver arriba), con tone mapping HDR.
 - **Seguridad por capas:**
   - Cada servicio solo puede escribir en las carpetas de datos.
   - qBittorrent corre con un usuario propio y no descarga ejecutables.
   - Desde la red solo se ven Jellyfin y Seerr.
 - **Primero el idioma:**
   - Prefiere audio original o dual con español por sobre el 4K.
-  - Si solo hay audio original, baja subtítulos en latino.
+  - Si solo hay audio original, baja subtítulos en latino; si no hay, en español, y si tampoco, en inglés.
   - Las versiones dobladas sin el audio original quedan como último recurso.
+- **Filtra lo que no sirve:** rechaza los releases con audio descriptivo (narración para personas ciegas) y los falsos, que traen un `.exe` o un comprimido con el nombre de un episodio que todavía no salió.
 - **Mantenimiento automático:** chequeo de salud al arrancar, actualizaciones semanales y reporte de espacio con candidatos a borrar (vos aprobás).
-- **Panel de control** siempre activo (icono en la bandeja), con el estado de todo en vivo, avisos de Windows si se cae algo o aparece una amenaza, y acciones.
+- **Panel de control** siempre activo (icono en la bandeja):
+  - Muestra el estado de todo en vivo.
+  - Avisa en Windows si se cae algo o aparece una amenaza.
+  - Tiene acciones, y opcionalmente se abre desde el celular fuera de casa, detrás de un login con Google.
+- **Carpeta `input`** para sumar lo que bajaste por fuera: la ingesta lo reconoce, lo renombra y lo pasa a la biblioteca.
 
 ## Requisitos
 
 - Windows 10 u 11, con permisos de administrador y [winget](https://learn.microsoft.com/windows/package-manager/winget/).
 - Un disco NTFS con espacio para la biblioteca. Descargas y biblioteca van en el **mismo disco**, por los hardlinks.
 - Para Seerr: Docker Desktop, con WSL2. El instalador lo instala si falta.
-- Opcional: una placa NVIDIA, Intel o AMD para que Jellyfin convierta video por hardware.
+- Recomendado: una placa NVIDIA (GTX 16, RTX 20 o más nueva). También sirven Intel Quick Sync y AMD.
 
 ## Instalación
 
 ```powershell
-git clone https://github.com/<usuario>/jellyfin-server-windows.git
+git clone https://github.com/Sebalvarez97/jellyfin-server-windows.git
 ```
 
 Después, doble clic en **`Instalar.bat`** y aceptá el UAC. El instalador:
@@ -56,11 +108,11 @@ Después, doble clic en **`Instalar.bat`** y aceptá el UAC. El instalador:
 2. **Instala** Jellyfin, Radarr, Sonarr, Prowlarr, qBittorrent y Bazarr con winget, y verifica que queden como servicios.
 3. **Configura todo por API:**
    - carpetas, nombres de archivo y hardlinks;
-   - cliente de descarga, Custom Formats de idioma y perfiles;
+   - cliente de descarga, Custom Formats de idioma, audio descriptivo y falsos, y perfiles;
    - conexión entre las apps;
    - bloqueo de red: las apps de administración quedan solo en `127.0.0.1`.
 4. **qBittorrent:** crea su usuario restringido y lo deja como tarea programada.
-5. **Jellyfin y Seerr:** abre sus asistentes, espera a que los completes y termina de configurarlos.
+5. **Jellyfin y Seerr:** abre sus asistentes, espera a que los completes y termina de configurarlos, incluida la aceleración por hardware.
 6. **Red:** IP fija opcional, DNS de respaldo y reglas de firewall.
 7. **Tareas de mantenimiento y túneles de zrok** (si los elegiste).
 8. **Pasos adicionales** de `extras\` y chequeo de salud final.
@@ -85,9 +137,9 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 | Quiero… | Dónde |
 |---|---|
 | Pedir algo | Seerr: `http://<IP>:5055` |
-| Ver | Jellyfin: `http://<IP>:8096`, o sus apps para TV y celular |
+| Ver | Jellyfin: `http://<IP>:8096`, o sus apps para tele y celular |
 | Ver el estado de todo | Icono del panel en la bandeja, o el acceso directo "Panel del servidor de medios" (lo crea `Instalar-Panel.bat`) |
-| Entrar al panel desde afuera (opcional) | `Acceso-Remoto.bat` (clave del panel y activación) + túnel de zrok; ver "Acceso desde afuera" en `docs/ARQUITECTURA.md` |
+| Entrar al panel desde afuera (opcional) | `Acceso-Remoto.bat` (clave del panel y activación) y `Tunel-zrok.ps1 -Servicio Panel -Nombre <nombre> -ConGoogle`. Ver "Acceso desde afuera" en `docs/ARQUITECTURA.md` |
 | Sumar algo que bajé por fuera de Seerr | Pegalo en `<Raiz>\input` (se instala con `Instalar-Ingesta.bat`; ver `docs\INGESTA.md`) |
 | Liberar espacio | `Reporte-Espacio.bat`, después `Borrar-Candidatos.bat` |
 | Ordenar una biblioteca que ya tenías | `Reorganizar.bat` |
@@ -96,11 +148,12 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 ## Estructura del repositorio
 
 ```
-├── Instalar.bat / instalador\     Instalador (fases idempotentes, modo -SoloRevisar)
+├── Instalar.bat / instalador\     Instalador para Windows (fases idempotentes, modo -SoloRevisar)
 ├── Desplegar.bat / .ps1           Copia servidor\ a la carpeta del servidor
 ├── servidor\                      Lo que vive en la carpeta del servidor: mantenimiento, reportes,
-│                                  reorganizar, qBittorrent restringido, túneles zrok, panel
+│                                  reorganizar, qBittorrent restringido, túneles zrok, ingesta, panel
 ├── extras\                        Tus pasos adicionales (ver extras\README.md)
+├── docker\                        Versión Docker para Linux, mini PC o NAS (ver docker\README.md)
 ├── docs\ARQUITECTURA.md           Cómo funciona y por qué
 ├── docs\PROBLEMAS.md              Problemas conocidos y soluciones
 ├── docs\INGESTA.md                Carpeta input: sumar lo bajado por fuera de Seerr
@@ -109,10 +162,6 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 
 ## Seguridad y privacidad
 
-- `config.local.json`, `secretos\`, los logs y lo que generan los scripts **no se suben** (ver `.gitignore`). Las API keys se leen de la configuración de cada app al ejecutar; no hay ninguna en el código.
+- `config.local.json`, `secretos\`, `docker\.env`, `docker\config\`, los logs y lo que generan los scripts **no se suben** (ver `.gitignore`). Las API keys se leen de la configuración de cada app al ejecutar: no hay ninguna en el código.
 - El proyecto no incluye indexadores ni componentes para saltear protecciones de sitios.
 - Descargar contenido con copyright sin permiso es ilegal en muchos países. Usalo con contenido que tengas derecho a descargar.
-
-## Ports a otras plataformas
-
-Este repositorio es la versión para Windows. Las versiones para Linux y Docker van a vivir en sus propios forks.
