@@ -14,6 +14,7 @@ Casi todos vienen de detalles de Windows o de versiones nuevas de las apps. Si a
 | Jellyfin | La API responde 401 con una key válida | Jellyfin 12 no acepta `X-Emby-Token` | Encabezado `Authorization: MediaBrowser Token="<key>"` |
 | Jellyfin | Lo remoto se ve como local (sin límite de bitrate) | Faltan Redes LAN y Proxies conocidos, o no se tocó Guardar | Ver la sección de seguridad de ARQUITECTURA.md y reiniciar Jellyfin |
 | Sonarr/Prowlarr | No deja cambiar Bind Address | Con login desactivado para la red local exige Allowed Hosts | `localhost,127.0.0.1,host.docker.internal` |
+| Red | El celular (u otro aparato) da "unreachable" con la IP de la PC, aunque está en la misma red y el router sí abre | El celular pregunta por difusión (ARP) quién tiene esa IP y el access point/router no le pasa la pregunta a la PC | Arreglo al instante: `powershell -File <Raiz>\Red-Visible.ps1 -UnaVez` en la PC. Para que no vuelva: `Instalar-RedVisible.bat` (tarea "Media - Red visible"). De fondo: reservar la IP de la PC en el DHCP del router o sacar el filtro de difusión, o conectar la PC por cable |
 | Red | Radarr/Sonarr/Prowlarr visibles desde la red | Reglas de firewall "NzbDrone" de sus instaladores | Bind Address `127.0.0.1` (opcional: borrar esas reglas) |
 | Red | "Host desconocido" intermitente | DNS del router lento | Agregar un DNS secundario (por ejemplo `1.1.1.1`) |
 | Radarr | Elige un 4K que nunca baja | Los seeders que informan los indexadores públicos son viejos o inflados | Mínimo de 5 seeders en Radarr; quitar de la cola con "bloquear" |

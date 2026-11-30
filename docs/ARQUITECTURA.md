@@ -29,6 +29,7 @@ Una PC con Windows funciona como servidor de películas y series para la casa. A
 | Bazarr | Subtítulos | 6767 | `127.0.0.1` | Servicio, LocalService |
 | zrok (opcional) | Acceso desde fuera de casa (Jellyfin, Seerr y el panel) | — | Túnel saliente | Tareas programadas, LocalService |
 | Ingesta | Importa lo que se pega en `input`, vía Radarr/Sonarr | — | — | Tarea programada "Media - Ingesta", LocalService |
+| Red visible (opcional) | Ping a la red de la casa cada 2 minutos, para que el celular y la tele no "pierdan" a la PC (`Instalar-RedVisible.bat`) | — | — | Tarea programada "Media - Red visible", LocalService |
 
 ## Carpetas
 
