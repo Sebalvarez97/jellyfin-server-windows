@@ -89,6 +89,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Ingesta-Media.ps1 -UnaVez
 |---|---|---|
 | Tu usuario, Administradores, SYSTEM | Control total | Para que pegues ahí |
 | LocalService (Radarr, Sonarr, la ingesta) | Modificar | Para mover a la biblioteca y a `_revisar`/`_cuarentena` |
-| `media` (qBittorrent) y el resto de los usuarios | Sin acceso | Una descarga no puede dejar cosas para que se importen solas |
+| Usuarios (incluye `media` y Jellyfin, que corre como NetworkService) | Solo leer | Radarr y Sonarr **mueven** el archivo y, en el mismo disco, el archivo se lleva los permisos de `input`. Sin lectura, Jellyfin no lo puede abrir y muestra "el cliente no admite los medios" |
+
+Nadie más que los de arriba puede escribir: una descarga no puede dejar cosas para que se importen solas.
 
 `input` no hereda los permisos de la raíz. Por eso `Proteger-Scripts.bat` no la afecta. En `_cuarentena`, además, nadie puede ejecutar archivos.

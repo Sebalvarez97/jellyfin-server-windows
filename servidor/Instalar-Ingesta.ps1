@@ -54,13 +54,16 @@ New-Item -ItemType Directory -Force -Path (Join-Path $base 'logs') | Out-Null
 $bk = Join-Path $base ('permisos-ingesta-{0:yyyyMMdd-HHmmss}.txt' -f (Get-Date))
 & icacls.exe $entrada /save $bk /t /c /q | Out-Null
 Write-Host "  permisos anteriores guardados en $bk"
-# Permisos propios (sin heredar de la raiz): ni Usuarios ni el usuario de descargas pueden dejar cosas aca
-& icacls.exe $entrada /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($sidDueno):(OI)(CI)F" "*$($sidLocal):(OI)(CI)M" /c /q
+# Permisos propios (sin heredar de la raiz): ni Usuarios ni el usuario de descargas pueden dejar cosas aca.
+# Usuarios SI puede leer: Radarr/Sonarr MUEVEN el archivo a la biblioteca y en el mismo disco el archivo se lleva
+# los permisos de input; sin lectura para Usuarios, Jellyfin (NetworkService) no lo puede abrir ("el cliente no
+# admite los medios"). Paso con Betty la fea el 15/11/2026.
+& icacls.exe $entrada /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($sidDueno):(OI)(CI)F" "*$($sidLocal):(OI)(CI)M" '*S-1-5-32-545:(OI)(CI)RX' /c /q
 if ($LASTEXITCODE -ne 0) { throw "icacls en $entrada devolvio $LASTEXITCODE" }
 # En cuarentena nadie puede ejecutar los archivos (ademas de que quedan renombrados a .bloqueado)
 & icacls.exe (Join-Path $entrada '_cuarentena') /deny '*S-1-1-0:(OI)(IO)(X)' /c /q
 if ($LASTEXITCODE -ne 0) { throw "icacls en _cuarentena devolvio $LASTEXITCODE" }
-Write-Host '  permisos: tu usuario, Administradores y SYSTEM (control total), LocalService (modificar)'
+Write-Host '  permisos: tu usuario, Administradores y SYSTEM (control total), LocalService (modificar), Usuarios (leer)'
 
 Paso 'Estado y log (C:\ProgramData\MediaStack)'
 # Si ya existen (por ejemplo de una prueba a mano) LocalService tiene que poder reescribirlos
