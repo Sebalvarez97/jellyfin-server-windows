@@ -19,6 +19,11 @@
     "DiasVisto": 60,
     "UmbralPct": 80
   },
+  "Espacio": {
+    "PausarGB": 50,
+    "ReanudarGB": 60,
+    "Segundos": 60
+  },
   "Panel": {
     "Puerto": 8099,
     "MinutosSalud": 5,

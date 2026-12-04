@@ -268,7 +268,9 @@ function renderKpis() {
   const d = e.descargas, g = d.grupos || {};
   const remotos = e.reproducciones.filter(r => r.remoto).length;
   const dsk = e.disco;
-  const nivelDisco = dsk.pct >= dsk.umbral ? 'falla' : dsk.pct >= dsk.umbral - 10 ? 'aviso' : '';
+  const guardian = dsk.guardian || {};
+  const frenado = guardian.instalado && guardian.pausado;
+  const nivelDisco = frenado || dsk.pct >= dsk.umbral ? 'falla' : dsk.pct >= dsk.umbral - 10 ? 'aviso' : '';
   const kpi = (tit, val, sub, extra, nivel) => h('div', { class: 'kpi' },
     h('div', { class: 'k-tit' }, nivel ? h('span', { class: 'punto ' + nivel }) : null, tit),
     h('div', { class: 'k-val' }, val), h('div', { class: 'k-sub', text: sub }), extra);
@@ -283,7 +285,7 @@ function renderKpis() {
       e.red ? `↑ ${vel(e.red.subida)} · enlace ${nf0.format((e.red.enlace || 0) / 1e6)} Mbps` : 'sin placa activa'),
     kpi('Reproduciendo', [`${e.reproducciones.length}`, h('small', { text: e.reproducciones.length === 1 ? ' persona' : ' personas' })],
       e.reproducciones.length ? (remotos ? `${remotos} desde afuera${cfg.zrok ? ' (zrok)' : ''}` : 'todos en casa') : 'nadie está mirando'),
-    kpi('Disco D:', [`${dsk.pct}%`, h('small', { text: ' usado' })], `${bytes(dsk.libre)} libres de ${bytes(dsk.total)}`, md, nivelDisco || 'ok'));
+    kpi('Disco D:', [`${dsk.pct}%`, h('small', { text: ' usado' })], frenado ? `${bytes(dsk.libre)} libres: descargas detenidas hasta tener ${guardian.reanudarGB} GB` : `${bytes(dsk.libre)} libres de ${bytes(dsk.total)}`, md, nivelDisco || 'ok'));
 
   const rep = e.reproducciones;
   poner($('#reproducciones'), rep.length ? h('div', { class: 'repro' }, rep.map(r => h('span', { class: 'chip' },
@@ -708,9 +710,18 @@ const DIAG = {
   },
   disco: {
     titulo: 'Espacio en D:',
-    detalle: d => d.pct >= d.umbral ? `${d.pct}% usado: pasó el ${d.umbral}%, conviene borrar candidatos.` : `${d.pct}% usado (${bytes(d.libre)} libres): no hace falta borrar.`,
-    antes: 'Las mejoras automáticas pueden volver a bajar temporadas enteras: una de anime se reemplazó por la versión multi-audio (38 GB).',
-    hacer: () => 'Usar la sección de candidatos de abajo.'
+    detalle: d => {
+      const g = d.guardian || {};
+      const uso = d.pct >= d.umbral ? `${d.pct}% usado: pasó el ${d.umbral}%, conviene borrar candidatos.` : `${d.pct}% usado (${bytes(d.libre)} libres): no hace falta borrar.`;
+      const guard = !g.instalado ? 'El guardián de espacio no está instalado: si las descargas llenan el disco, nada las frena.'
+        : !g.alDia ? `El guardián de espacio no da señales desde ${fecha(g.fecha)}: revisar la tarea "Media - Espacio libre".`
+          : g.pausado ? [`Descargas detenidas por falta de espacio desde ${fecha(g.desde)}. Se reanudan solas con ${g.reanudarGB} GB libres.`, [].concat(g.nombres || []).length ? lista([].concat(g.nombres || []).concat(g.detenidas > g.nombres.length ? [`y ${g.detenidas - g.nombres.length} más`] : [])) : null]
+            : `Guardián de espacio activo: con menos de ${g.pausarGB} GB libres detiene las descargas y las reanuda con ${g.reanudarGB} GB.`;
+      return [h('p', { text: uso }), Array.isArray(guard) ? [h('p', { text: guard[0] }), guard[1]] : h('p', { text: guard })];
+    },
+    antes: 'Las mejoras automáticas pueden volver a bajar temporadas enteras: una de anime se reemplazó por la versión multi-audio (38 GB). El espacio se gasta mientras qBittorrent descarga (pasar a la biblioteca es un hardlink y no ocupa nada): por eso el guardián detiene las descargas sin terminar y no toca lo que ya está compartiendo.',
+    hacer: d => !(d.guardian || {}).instalado ? 'Ejecutar Instalar-EspacioLibre.bat (pide permiso de administrador).'
+      : (d.guardian || {}).pausado ? 'Borrar candidatos en la sección de espacio de abajo: cuando haya lugar, las descargas se reanudan solas.' : 'Usar la sección de candidatos de abajo.'
   },
   'permisos-scripts': {
     titulo: 'Scripts que corren como SYSTEM',
@@ -782,7 +793,9 @@ function renderEspacio() {
       h('span', { class: 'txt', text: `${e.pct}% usado · ${bytes(e.total - e.libre)} de ${bytes(e.total)}` })),
     h('div', { class: 'partes' },
       [['Películas', c.peliculas], ['Series', c.series], ['Descargas (compartiendo)', c.descargas], ['Libre', e.libre]].map(([t, v]) => h('div', { class: 'parte' }, h('b', { text: bytes(v) }), h('span', { text: t })))));
-  const nota = h('div', { class: 'nota' + (e.pct >= e.umbral ? ' aviso' : '') },
+  const gd = (datos.estado && datos.estado.disco && datos.estado.disco.guardian) || {};
+  const nota = h('div', { class: 'nota' + (e.pct >= e.umbral || gd.pausado ? ' aviso' : '') },
+    gd.instalado && gd.pausado ? `Descargas detenidas: quedan menos de ${gd.pausarGB} GB libres. Al borrar candidatos y llegar a ${gd.reanudarGB} GB, se reanudan solas. ` : '',
     e.pct >= e.umbral ? `El disco pasó el ${e.umbral}%: conviene borrar algunos candidatos.` : `El disco está por debajo del ${e.umbral}%: no hace falta borrar nada.`,
     ' Lo que está en Descargas y en la biblioteca es el mismo archivo (hardlink): ocupa una sola vez y se libera al borrar las dos copias, que es lo que hace el borrado.');
 

@@ -19,6 +19,9 @@ $Predeterminado = [ordered]@{
   Seerr            = [ordered]@{ Imagen = 'ghcr.io/seerr-team/seerr:latest'; Contenedor = 'seerr'; Volumen = 'seerr-config' }
   Zrok             = [ordered]@{ Habilitado = $false; Exe = ''; Entorno = ''; NombreJellyfin = ''; NombreSeerr = ''; NombrePanel = '' }
   Reporte          = [ordered]@{ DiasVisto = 60; UmbralPct = 80 }
+  # Guardian de espacio (Espacio-Libre.ps1): bajo PausarGB libres detiene las descargas sin terminar; con ReanudarGB
+  # libres reanuda las que detuvo. Revisa cada Segundos.
+  Espacio          = [ordered]@{ PausarGB = 50; ReanudarGB = 60; Segundos = 60 }
   # Panel siempre activo (panel\Panel-Media.ps1): puerto fijo en 127.0.0.1 y cada cuantos minutos revisa cada cosa.
   # HostRemoto: nombre publico de zrok del panel (vacio = sin acceso desde afuera); lo pone panel\Panel-Remoto.ps1
   Panel            = [ordered]@{ Puerto = 8099; MinutosSalud = 5; MinutosDiagnostico = 15; MinutosEspacio = 30; MinutosReporte = 60; Avisos = $true

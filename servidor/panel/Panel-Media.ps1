@@ -229,6 +229,20 @@ function Get-Disco {
   $d = New-Object IO.DriveInfo($Raiz.Substring(0, 1))
   [pscustomobject]@{ Size = [double]$d.TotalSize; Libre = [double]$d.AvailableFreeSpace }
 }
+# Guardian de espacio (Espacio-Libre.ps1, tarea "Media - Espacio libre"): deja su estado en un json chico
+$ArchGuardian = 'C:\ProgramData\MediaStack\espacio-estado.json'
+function Get-Guardian {
+  if (-not (Test-Path -LiteralPath $ArchGuardian)) { return [ordered]@{ instalado = $false } }
+  try { $j = Get-Content -LiteralPath $ArchGuardian -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return [ordered]@{ instalado = $false } }
+  $seg = [Math]::Max(15, [int]$j.segundos)
+  [ordered]@{
+    instalado = $true
+    alDia = (((Get-Date) - [datetime]$j.fecha).TotalSeconds -lt 3 * $seg + 120)
+    fecha = $j.fecha; pausado = [bool]$j.pausado; desde = $j.desde; detenidas = @($j.torrents | Where-Object { $_ }).Count
+    nombres = @($j.torrents | Where-Object { $_ } | Select-Object -First 5 | ForEach-Object { [string]$_.nombre })
+    pausarGB = $j.pausarGB; reanudarGB = $j.reanudarGB; okQbit = [bool]$j.okQbit
+  }
+}
 function Get-Placa {
   $nics = @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
       $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -in 'Wireless80211', 'Ethernet', 'GigabitEthernet' -and $_.Description -notmatch 'Hyper-V|Virtual|VPN|TAP|WSL' })
@@ -373,7 +387,7 @@ function Get-Estado {
     }
     red = $red
     reproducciones = $repro
-    disco = [ordered]@{ total = $v.Size; libre = $v.Libre; pct = [math]::Round(100 * ($v.Size - $v.Libre) / $v.Size); umbral = $UmbralDisco }
+    disco = [ordered]@{ total = $v.Size; libre = $v.Libre; pct = [math]::Round(100 * ($v.Size - $v.Libre) / $v.Size); umbral = $UmbralDisco; guardian = (Get-Guardian) }
     trabajos = @(Get-TrabajosEnCurso)
   }
 }
@@ -692,7 +706,9 @@ function Get-Diagnostico {
   Chequeo 'disco' {
     $v = Get-Disco
     $pct = [math]::Round(100 * ($v.Size - $v.Libre) / $v.Size)
-    $(if ($pct -ge $UmbralDisco) { 'aviso' } else { 'ok' }), @{ pct = $pct; umbral = $UmbralDisco; libre = $v.Libre }
+    $g = Get-Guardian
+    $estado = $(if ($g.instalado -and $g.pausado) { 'falla' } elseif ($pct -ge $UmbralDisco -or -not $g.instalado -or -not $g.alDia) { 'aviso' } else { 'ok' })
+    $estado, @{ pct = $pct; umbral = $UmbralDisco; libre = $v.Libre; guardian = $g }
   }
 
   # Scripts que las tareas SYSTEM ejecutan: si media (qBittorrent) o LocalService pueden modificarlos,
@@ -1817,9 +1833,10 @@ function Update-Trabajos {
 
 # ===================== Avisos de Windows y bandeja =====================
 $Senal = [hashtable]::Synchronized(@{ Salir = $false; Abrir = $false; Revisar = $false; Log = $false; CerrarRemotas = $false })
-$Resumen = @{ Caidos = @(); AmenazasGraves = 0; AmenazasLeves = 0; AvisosSalud = 0; FallasDiag = 0; AvisosDiag = 0; Cuarentena = 0; Revisar = 0 }
+$Resumen = @{ Caidos = @(); AmenazasGraves = 0; AmenazasLeves = 0; AvisosSalud = 0; FallasDiag = 0; AvisosDiag = 0; Cuarentena = 0; Revisar = 0; EspacioPausado = $false }
 $Caidos = @{}        # id -> desde cuando no funciona
 $Notificados = @{}   # id -> nombre (ya se aviso que se cayo)
+$GuardianPausado = $null   # ultimo estado visto del guardian de espacio ($null = todavia no se leyo)
 $ArchVistas = Join-Path $DirEstado 'avisos-amenazas.json'
 $AmenazasVistas = @{}
 if (Test-Path -LiteralPath $ArchVistas) { try { @(Get-Content -LiteralPath $ArchVistas -Raw | ConvertFrom-Json | ForEach-Object { $_ }) | ForEach-Object { $AmenazasVistas[[string]$_] = $true } } catch {} }
@@ -1874,6 +1891,16 @@ function Update-Avisos([string]$clave, [string]$json) {
         Show-Aviso $tit $txt 'Error'
       }
       elseif ($volvieron.Count) { Show-Aviso ((T 'Volvi\u00f3 a funcionar: ') + ($volvieron -join ', ')) (T 'Ya responde de nuevo.') 'Info' }
+      # Guardian de espacio: se avisa cuando detiene las descargas (tambien si ya estaban detenidas al abrir el panel) y cuando las reanuda
+      $g = $o.disco.guardian
+      $pausa = [bool]($g -and $g.instalado -and $g.pausado)
+      $Resumen.EspacioPausado = $pausa
+      if ($pausa -and $GuardianPausado -ne $true) {
+        $libre = [math]::Round([double]$o.disco.libre / 1GB)
+        Show-Aviso (T 'Disco casi lleno: descargas detenidas') ((T "Quedan $libre GB libres. ") + $(if ($g.detenidas) { "Se detuvieron $($g.detenidas) descarga(s); " } else { '' }) + (T "se reanudan solas cuando haya $($g.reanudarGB) GB libres. Toc\u00e1 para ver qu\u00e9 borrar.")) 'Error'
+      }
+      elseif (-not $pausa -and $GuardianPausado -eq $true) { Show-Aviso (T 'Hay espacio de nuevo') (T 'Las descargas que se hab\u00edan detenido por falta de espacio se reanudaron.') 'Info' }
+      $script:GuardianPausado = $pausa
     }
     'amenazas' {
       $actuales = [ordered]@{}
@@ -1929,10 +1956,11 @@ function Update-Avisos([string]$clave, [string]$json) {
 function Update-Bandeja {
   if (-not $Bandeja) { return }
   $r = $Resumen
-  $problemas = $r.Caidos.Count + $r.AmenazasGraves + $r.FallasDiag + $r.Cuarentena
+  $problemas = $r.Caidos.Count + $r.AmenazasGraves + $r.FallasDiag + $r.Cuarentena + [int][bool]$r.EspacioPausado
   $avisos = $r.AmenazasLeves + $r.AvisosSalud + $r.AvisosDiag + $r.Revisar
   $nivel = $(if ($problemas) { 'falla' } elseif ($avisos) { 'aviso' } else { 'ok' })
   $txt = $(if ($r.Caidos.Count) { (T 'Ca\u00eddo: ') + ($r.Caidos -join ', ') }
+    elseif ($r.EspacioPausado) { 'Disco casi lleno: descargas detenidas' }
     elseif ($problemas) { "$problemas problema$(if ($problemas -gt 1) { 's' })$(if ($avisos) { " - $avisos aviso$(if ($avisos -gt 1) { 's' })" })" }
     elseif ($avisos) { "Funciona - $avisos aviso$(if ($avisos -gt 1) { 's' })" }
     else { 'Todo en orden' })

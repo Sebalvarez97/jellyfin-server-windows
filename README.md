@@ -83,6 +83,7 @@ La salida queda en H.264, que reproduce cualquier tele. Sin placa NVIDIA tambié
   - Las versiones dobladas sin el audio original quedan como último recurso.
 - **Filtra lo que no sirve:** rechaza los releases con audio descriptivo (narración para personas ciegas) y los falsos, que traen un `.exe` o un comprimido con el nombre de un episodio que todavía no salió.
 - **Mantenimiento automático:** chequeo de salud al arrancar, actualizaciones semanales y reporte de espacio con candidatos a borrar (vos aprobás).
+- **Las descargas nunca llenan el disco:** si quedan menos de 50 GB libres, el servidor las detiene y te avisa; cuando liberás lugar, las reanuda solo.
 - **Panel de control** siempre activo (icono en la bandeja):
   - Muestra el estado de todo en vivo.
   - Avisa en Windows si se cae algo o aparece una amenaza.
@@ -114,7 +115,7 @@ Después, doble clic en **`Instalar.bat`** y aceptá el UAC. El instalador:
 4. **qBittorrent:** crea su usuario restringido y lo deja como tarea programada.
 5. **Jellyfin y Seerr:** abre sus asistentes, espera a que los completes y termina de configurarlos, incluida la aceleración por hardware.
 6. **Red:** IP fija opcional, DNS de respaldo y reglas de firewall.
-7. **Tareas de mantenimiento y túneles de zrok** (si los elegiste).
+7. **Tareas de mantenimiento, guardián de espacio y túneles de zrok** (si los elegiste).
 8. **Pasos adicionales** de `extras\` y chequeo de salud final.
 
 Al terminar te muestra la lista de lo que queda de tu lado.

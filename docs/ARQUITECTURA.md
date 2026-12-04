@@ -29,6 +29,7 @@ Una PC con Windows funciona como servidor de películas y series para la casa. A
 | Bazarr | Subtítulos | 6767 | `127.0.0.1` | Servicio, LocalService |
 | zrok (opcional) | Acceso desde fuera de casa (Jellyfin, Seerr y el panel) | — | Túnel saliente | Tareas programadas, LocalService |
 | Ingesta | Importa lo que se pega en `input`, vía Radarr/Sonarr | — | — | Tarea programada "Media - Ingesta", LocalService |
+| Guardián de espacio | Detiene las descargas si el disco se está por llenar y las reanuda cuando hay lugar | — | — | Tarea programada "Media - Espacio libre", LocalService |
 | Red visible (opcional) | Ping a la red de la casa cada 2 minutos, para que el celular y la tele no "pierdan" a la PC (`Instalar-RedVisible.bat`) | — | — | Tarea programada "Media - Red visible", LocalService |
 
 ## Carpetas
@@ -99,10 +100,31 @@ Si el audio no está en español, Bazarr baja subtítulos con el perfil **"Latin
 |---|---|---|
 | Media - Arranque | 5 min después de iniciar Windows | Revisa servicios, tareas y contenedores, y levanta lo caído |
 | Media - Mantenimiento | Domingos 4:00 | Actualiza Jellyfin, Bazarr, qBittorrent (winget) y Seerr (imagen nueva), revisa todo y genera el reporte de espacio |
+| Media - Espacio libre | Siempre (revisa cada minuto) | Guardián de espacio: ver abajo |
 
 Radarr, Sonarr y Prowlarr se actualizan solos. Los logs quedan en `C:\ProgramData\MediaStack\logs`.
 
 El reporte de espacio (`Reporte-espacio.html`) marca como candidato a borrar lo visto completo hace más de 60 días, y sugiere borrar solo si el disco pasa el 80%. No borra nada sin un `SI` explícito en `candidatos-borrar.csv`.
+
+### Guardián de espacio
+
+El espacio se gasta **mientras qBittorrent descarga**: pasar a la biblioteca es un hardlink y no ocupa nada. Por eso la opción de Radarr y Sonarr "espacio libre mínimo para importar" no evita que el disco se llene. Lo que sí lo evita es frenar las descargas a tiempo:
+
+```
+cada minuto: ¿cuánto queda libre en el disco de la biblioteca?
+  ├─ menos de 50 GB  → detiene en qBittorrent las descargas sin terminar y anota cuáles
+  │                    (lo que ya terminó sigue compartiendo: no ocupa más lugar)
+  ├─ entre 50 y 60   → espera (así no pausa y reanuda cada minuto)
+  └─ 60 GB o más     → reanuda solo las que detuvo él; las que pausaste a mano quedan como estaban
+```
+
+- Mientras siga bajo el mínimo, también detiene lo nuevo que agreguen Radarr y Sonarr.
+- Los umbrales están en `config.local.json` → `Espacio` (`PausarGB`, `ReanudarGB`, `Segundos`).
+- El panel lo muestra en la tarjeta "Disco" y en el diagnóstico, pone el icono en rojo y avisa en Windows cuando detiene y cuando reanuda.
+- Estado en `C:\ProgramData\MediaStack\espacio-estado.json` y log en `logs\espacio-*.log`. Para ver qué haría en este momento, sin cambiar nada si hay espacio de sobra: `powershell -File <Raiz>\Espacio-Libre.ps1 -UnaVez`.
+- Lo instala el instalador (fase Tareas). En una instalación existente: `Instalar-EspacioLibre.bat`.
+
+Una partición aparte para el servidor daría lo mismo (las descargas no podrían comerse el espacio de tus archivos), pero con más costo: tamaño fijo, mudar la biblioteca y cambiar todas las rutas. Y no protege si el disco se rompe: para eso hace falta un backup.
 
 ## Panel siempre activo
 

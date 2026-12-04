@@ -133,8 +133,10 @@ Invoke-Fase 'Proteger' {
   Invoke-Cambio 'proteger la raiz (Proteger-Scripts.ps1, guarda un respaldo de permisos)' { & $script -Raiz $Raiz }
 }
 Invoke-Fase 'Tareas' {
-  if ($SoloRevisar) { Info '(revision) se crearian las tareas "Media - Arranque" y "Media - Mantenimiento"'; return }
+  if ($SoloRevisar) { Info '(revision) se crearian las tareas "Media - Arranque", "Media - Mantenimiento" y "Media - Espacio libre"'; return }
   & (Join-Path $Raiz 'Instalar-Mantenimiento.ps1')
+  # Guardian de espacio: detiene las descargas antes de que llenen el disco (LocalService)
+  & (Join-Path $Raiz 'Instalar-EspacioLibre.ps1')
 }
 Invoke-Fase 'Zrok' {
   if (-not $cfg.Zrok.Habilitado) { Info 'zrok deshabilitado en la configuracion'; return }
