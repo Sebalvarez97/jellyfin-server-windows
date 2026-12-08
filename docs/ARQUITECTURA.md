@@ -156,21 +156,25 @@ Una partición aparte para el servidor daría lo mismo (las descargas no podría
 
 ### Acceso desde afuera (opcional, apagado por defecto)
 
+Recomendado: **Tailscale**. El panel solo lo ven los dispositivos de tu tailnet; nada queda en internet.
+
 ```
-Celular ─► https://<nombre>.shares.zrok.io ─► zrok2 (en la PC) ─► 127.0.0.1:8098 ─► panel (puerto remoto)
-            capa 1: zrok (Google o usuario y clave)        capa 2: clave del panel + sesión de 30 días
+Celular (app Tailscale) ─► https://<pc>.<tailnet>.ts.net:8443 ─► tailscale serve (en la PC) ─► 127.0.0.1:8098 ─► panel
+                           capa 1: estar en la tailnet               capa 2: clave del panel + sesión de 30 días
 ```
+
+Alternativa pública (para quien no tiene Tailscale): zrok, `https://<nombre>.shares.zrok.io` con usuario y clave de zrok como capa 1.
 
 | Qué | Cómo |
 |---|---|
-| Puerto aparte | `Panel.PuertoRemoto` (8098). Todo lo que llega ahí se trata como de internet; el puerto de la PC (8099) no cambia. |
-| Nombre público | `Panel.HostRemoto` lo pone `Acceso-Remoto.bat` → Activar, que es lo único que necesita administrador: reserva la URL en Windows (`netsh http add urlacl`, porque zrok manda el nombre público en el Host) y agrega una regla de firewall que bloquea ese puerto desde la red. Además el panel rechaza todo lo que no venga de 127.0.0.1. |
-| Túnel y capa 1 | `Tunel-zrok.ps1 -Servicio Panel -Nombre <nombre reservado> -ConGoogle`: zrok pide entrar con Google y solo deja pasar el email exacto que escribís (con verificación en dos pasos). Alternativa: `-ConClave`, usuario y contraseña de zrok. |
+| Puerto aparte | `Panel.PuertoRemoto` (8098). Todo lo que llega ahí se trata como de afuera; el puerto de la PC (8099) no cambia. |
+| Nombre y puerto público | `Panel.HostRemoto` y `Panel.PuertoPublico` los pone `Acceso-Remoto.bat` → Activar, que es lo único que necesita administrador: reserva la URL en Windows (`netsh http add urlacl`, porque el túnel manda el nombre público en el Host) y agrega una regla de firewall que bloquea ese puerto desde la red. `PuertoPublico` es el que ve el navegador: 8443 con `tailscale serve` (el 443 puede estar ocupado por otra app) y 443 con zrok; el panel exige ese `Host` exacto y `Origin: https://<nombre>[:puerto]`. Además rechaza todo lo que no venga de 127.0.0.1. |
+| Túnel y capa 1 | Tailscale: `tailscale serve --bg --https=8443 http://127.0.0.1:8098` (sin administrador, persiste entre reinicios; baja con `tailscale serve --https=8443 off`). Hace falta HTTPS activado en la tailnet. zrok: `Tunel-zrok.ps1 -Servicio Panel -Nombre <nombre reservado> -ConClave` (el login con Google de zrok.io no funciona). |
 | Clave del panel | La elegís en `Acceso-Remoto.bat` (mínimo 12 caracteres). Se guarda solo el hash PBKDF2-SHA256 (310 000 iteraciones) en `panel\estado\remoto-clave.json`. Sin ese archivo, desde afuera no entra nadie. |
 | Bloqueo | 5 claves incorrectas seguidas → 15 min, después 30, 1 h... hasta 24 h. Sobrevive a los reinicios y avisa en la bandeja. |
-| Sesión | Cookie `__Host-panel` (HttpOnly, Secure, SameSite=Lax), 30 días; en disco queda solo su hash. Se cierran todas desde el ícono de la bandeja ("Cerrar las sesiones de afuera") o con `Acceso-Remoto.bat`; cambiar la clave también las cierra. Cada entrada nueva avisa en la bandeja con la IP. |
+| Sesión | Cookie `__Host-panel` (HttpOnly, Secure, SameSite=Lax), 30 días; en disco queda solo su hash. Se cierran todas desde el ícono de la bandeja ("Cerrar las sesiones de afuera") o con `Acceso-Remoto.bat`; cambiar la clave también las cierra. Cada entrada nueva avisa en la bandeja con la IP (y, por Tailscale, la cuenta de la tailnet). |
 | Qué se puede desde afuera | Mirar todo; reiniciar Seerr o FlareSolverr; quitar amenazas; probar indexadores; regenerar la lista de candidatos; ingesta: ver motivo, reintentar, mandar a la Papelera. **Solo en casa**: lo que pide UAC (servicios, tareas, mantenimiento: nadie lo puede aceptar a distancia), borrar candidatos (borra para siempre), cambiar seeders, cerrar la copia de qBittorrent. El servidor lo chequea en cada pedido; la página solo los muestra desactivados. |
-| Encabezados | Los mismos de siempre (CSP sin scripts de afuera, sin marcos, no-store) más HSTS. Los POST exigen `Origin: https://<nombre>` y `X-Panel: 1`. |
+| Encabezados | Los mismos de siempre (CSP sin scripts de afuera, sin marcos, no-store) más HSTS. Los POST exigen `Origin: https://<nombre>[:PuertoPublico]` y `X-Panel: 1`. |
 
 ## Aceleración de video (Jellyfin)
 

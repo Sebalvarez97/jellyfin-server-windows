@@ -84,12 +84,16 @@ $MinDiag = Get-Minutos $Pc.MinutosDiagnostico 15 5
 $MinEspacio = Get-Minutos $Pc.MinutosEspacio 30 10
 $MinReporte = Get-Minutos $Pc.MinutosReporte 60 10
 $AvisosOn = -not ("$($Pc.Avisos)" -match '^(false|0|no)$')
-# Acceso desde afuera (opcional): un segundo puerto que solo atiende lo que llega por el tunel de zrok.
+# Acceso desde afuera (opcional): un segundo puerto que solo atiende lo que llega por el tunel (tailscale serve o zrok).
 # HostRemoto vacio = apagado. Lo prende panel\Panel-Remoto.ps1 (reserva la URL en Windows y pone el nombre).
+# PuertoPublico: el puerto HTTPS que ve el navegador (443 con zrok, 8443 con tailscale serve); va en Host y Origin.
 $PuertoRemoto = [int]$Pc.PuertoRemoto
 if ($PuertoRemoto -lt 1 -or $PuertoRemoto -gt 65535 -or $PuertoRemoto -eq $Puerto) { $PuertoRemoto = 8098 }
+$PuertoPublico = [int]$Pc.PuertoPublico
+if ($PuertoPublico -lt 1 -or $PuertoPublico -gt 65535) { $PuertoPublico = 443 }
 $HostRemoto = ([string]$Pc.HostRemoto).Trim().ToLower()
 if ($HostRemoto -ne 'localhost' -and $HostRemoto -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') { $HostRemoto = '' }
+$HostPublico = $(if ($PuertoPublico -eq 443) { $HostRemoto } else { "$($HostRemoto):$PuertoPublico" })
 function Get-Local([int]$puerto, [string]$ruta = '') { "http://127.0.0.1:$puerto$ruta" }
 
 # --- Que hay en el stack (mismas cuentas que Mantenimiento-Media.ps1) ---
@@ -1078,7 +1082,7 @@ function Invoke-AccionIngesta([string]$op, [string]$zona, [string]$nombre) {
 function Get-ConfigPublica {
   [ordered]@{
     raiz = $Raiz
-    remoto = $false   # true cuando la pagina se abrio desde afuera (por zrok)
+    remoto = $false   # true cuando la pagina se abrio desde afuera (por el tunel)
     bat = (Join-Path $Raiz 'Panel-Media.bat'); proteger = (Join-Path $Raiz 'Proteger-Scripts.bat')
     archivoKeyJellyfin = (Join-Path $Raiz 'secretos\jellyfin-api.txt')
     carpetas = [ordered]@{ peliculas = (Split-Path -Leaf $cfg.RutaPeliculas); series = (Split-Path -Leaf $cfg.RutaSeries); descargas = (Split-Path -Leaf $cfg.RutaDescargas) }
@@ -1304,7 +1308,7 @@ function Send-Respuesta($ctx, [int]$codigo, $cuerpo, [string]$tipo = 'applicatio
   $res.AddHeader('Referrer-Policy', $referrer)
   $res.AddHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action $formAction")
   if ($ctx.Request.LocalEndPoint.Port -eq $PuertoRemoto) {
-    # Desde afuera la pagina llega por https (zrok): que el navegador no acepte nunca http para este nombre
+    # Desde afuera la pagina llega por https (tailscale serve o zrok): que el navegador no acepte nunca http para este nombre
     $res.AddHeader('Strict-Transport-Security', 'max-age=31536000')
     $res.AddHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
   }
@@ -1330,9 +1334,9 @@ function Read-Cuerpo($req) {
   if ($txt) { $txt | ConvertFrom-Json } else { $null }
 }
 
-# ===================== Acceso desde afuera (tunel de zrok) =====================
-# Todo lo que llega al puerto remoto viene de internet por zrok2, que se conecta desde esta misma PC.
-#   Capa 1: zrok (inicio de sesion de Google o usuario y clave) antes de llegar aca.
+# ===================== Acceso desde afuera (tailscale serve o zrok) =====================
+# Todo lo que llega al puerto remoto viene del tunel, que se conecta desde esta misma PC (127.0.0.1).
+#   Capa 1: el tunel. Con Tailscale solo llegan los dispositivos de la tailnet; con zrok, el login de zrok.
 #   Capa 2: la clave propia del panel (PBKDF2), con bloqueo creciente por intentos fallidos y aviso en la bandeja.
 # Desde afuera se mira todo, pero solo se hacen las acciones de $AccionesRemotas: lo que pide UAC (nadie lo
 # puede aceptar a distancia) o borra para siempre queda solo para la PC de casa.
@@ -1405,7 +1409,7 @@ function Test-ClaveRemota([string]$clave) {
   $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes($clave, $k.Sal, $k.Iter, [Security.Cryptography.HashAlgorithmName]::SHA256)
   try { Test-IgualBytes ($kdf.GetBytes($k.Hash.Length)) $k.Hash } finally { $kdf.Dispose() }
 }
-# IP de quien entra, solo para el registro y el aviso (la pone zrok; no se usa para decidir nada)
+# IP de quien entra, solo para el registro y el aviso (la pone el tunel; no se usa para decidir nada)
 function Get-IpRemota($req) {
   $x = ([string]$req.Headers['X-Forwarded-For']).Split(',')[0].Trim()
   if ($x -match '^[0-9a-fA-F:.]{2,45}$') { $x } else { '?' }
@@ -1466,14 +1470,18 @@ function Invoke-PedidoRemoto($ctx) {
   $req = $ctx.Request
   $ruta = $req.Url.AbsolutePath
   $txt = 'text/plain; charset=utf-8'
-  # Solo lo que trae zrok2 desde esta PC y con el nombre publico exacto (la red local no llega: firewall y este chequeo)
-  $hostOk = $HostRemoto -and ([string]$req.Headers['Host']).ToLower() -in $HostRemoto, "$($HostRemoto):$PuertoRemoto"
+  # Solo lo que trae el tunel desde esta PC y con el nombre publico exacto (la red local no llega: firewall y este chequeo)
+  $hostOk = $HostRemoto -and ([string]$req.Headers['Host']).ToLower() -in $HostPublico, "$($HostRemoto):$PuertoRemoto"
   if (-not [Net.IPAddress]::IsLoopback($req.RemoteEndPoint.Address) -or -not $hostOk) { return Send-Respuesta $ctx 403 'Prohibido' $txt }
   if (-not (Get-ClaveRemota)) { return Send-Respuesta $ctx 503 'El acceso desde afuera esta apagado.' $txt }
-  $origenes = @("https://$HostRemoto")
+  $origenes = @("https://$HostPublico")
   if ($HostRemoto -eq 'localhost') { $origenes += "http://localhost:$PuertoRemoto" }   # solo para probar en esta PC
   if ($req.HttpMethod -eq 'POST' -and [string]$req.Headers['Origin'] -notin $origenes) { return Send-Respuesta $ctx 403 'Origen no permitido' $txt }
   $ip = Get-IpRemota $req
+  # tailscale serve agrega la cuenta de la tailnet: solo para el registro y el aviso
+  $cuenta = ([string]$req.Headers['Tailscale-User-Login']) -replace '[^A-Za-z0-9@._+-]', ''
+  if ($cuenta.Length -gt 80) { $cuenta = $cuenta.Substring(0, 80) }
+  if ($cuenta) { $ip = "$ip, $cuenta" }
 
   # Sin sesion solo existen la pantalla de entrada y su hoja de estilos
   if ($req.HttpMethod -eq 'GET' -and $ruta -eq '/estilo.css') { return Send-Respuesta $ctx 200 ([IO.File]::ReadAllBytes((Join-Path $Web 'estilo.css'))) 'text/css; charset=utf-8' }

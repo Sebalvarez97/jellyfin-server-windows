@@ -1,17 +1,21 @@
 <#
-  Acceso al panel desde afuera de casa (por zrok). Lo usa Acceso-Remoto.bat.
+  Acceso al panel desde afuera de casa (por Tailscale o zrok). Lo usa Acceso-Remoto.bat.
 
     Panel-Remoto.ps1                 menu
     Panel-Remoto.ps1 -Clave          pone o cambia la clave del panel (cierra todas las sesiones de afuera)
     Panel-Remoto.ps1 -Revocar        cierra todas las sesiones de afuera (la clave sigue igual)
     Panel-Remoto.ps1 -Estado         muestra si esta activo, las sesiones y si hay bloqueo
-    Panel-Remoto.ps1 -Activar -Nombre panel-xxxxx.shares.zrok.io -Usuario EQUIPO\usuario   (administrador)
+    Panel-Remoto.ps1 -Activar -Nombre pc.tailxxxx.ts.net -Usuario EQUIPO\usuario   (administrador)
+    Panel-Remoto.ps1 -Activar -Nombre panel-xxxxx.shares.zrok.io -Usuario EQUIPO\usuario
     Panel-Remoto.ps1 -Desactivar     apaga el acceso de afuera (con administrador, tambien saca la reserva y la regla)
 
   Activar (con administrador): reserva la URL del nombre publico para que el panel (sin administrador) la pueda
-  atender (netsh http add urlacl), bloquea ese puerto desde la red con el firewall (solo entra zrok2, que esta en
-  esta PC), guarda el nombre en config.local.json -> Panel.HostRemoto y reinicia el panel.
-  El tunel de zrok se publica aparte con la skill publicar-con-zrok (destino http://127.0.0.1:<PuertoRemoto>).
+  atender (netsh http add urlacl), bloquea ese puerto desde la red con el firewall (solo entra el tunel, que esta en
+  esta PC), guarda el nombre y el puerto publico en config.local.json -> Panel.HostRemoto / PuertoPublico y reinicia
+  el panel. PuertoPublico es el puerto HTTPS que ve el navegador: 8443 para *.ts.net, 443 para zrok.
+  El tunel se publica aparte, sin administrador, con destino http://127.0.0.1:<PuertoRemoto>:
+    Tailscale (recomendado, solo la tailnet):  tailscale serve --bg --https=8443 http://127.0.0.1:8098
+    zrok (publico en internet):                 skill publicar-con-zrok
   La clave la elegis y la escribis vos: nunca se guarda en texto, solo un hash PBKDF2-SHA256.
 #>
 param(
@@ -21,7 +25,8 @@ param(
   [switch]$Activar,
   [switch]$Desactivar,
   [string]$Nombre = '',
-  [string]$Usuario = ''
+  [string]$Usuario = '',
+  [int]$PuertoPublico = 0
 )
 $ErrorActionPreference = 'Stop'
 $Panel = $PSScriptRoot
@@ -39,6 +44,7 @@ $Utf8 = New-Object Text.UTF8Encoding($false)
 $cfg = Get-ConfigMedia $ArchConfig
 $Puerto = [int]$cfg.Panel.PuertoRemoto; if ($Puerto -lt 1 -or $Puerto -gt 65535) { $Puerto = 8098 }
 $HostActual = ([string]$cfg.Panel.HostRemoto).Trim().ToLower()
+$PublicoActual = [int]$cfg.Panel.PuertoPublico; if ($PublicoActual -lt 1 -or $PublicoActual -gt 65535) { $PublicoActual = 443 }
 
 function Test-Admin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 function Read-ClaveArchivo { if (Test-Path -LiteralPath $ArchClave) { Get-Content -LiteralPath $ArchClave -Raw -Encoding UTF8 | ConvertFrom-Json } }
@@ -58,12 +64,13 @@ function Reiniciar-Panel {
   if (Get-ScheduledTask -TaskName 'Media - Panel' -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName 'Media - Panel'; 'El panel se reinicio.' }
   else { 'Abri el panel de nuevo (Panel-Media.bat) para que tome el cambio.' }
 }
-function Set-ConfigPanel([string]$hostRemoto) {
+function Set-ConfigPanel([string]$hostRemoto, [int]$publico = 443) {
   $j = $(if (Test-Path -LiteralPath $ArchConfig) { Get-Content -LiteralPath $ArchConfig -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} })
   if (Test-Path -LiteralPath $ArchConfig) { Copy-Item -LiteralPath $ArchConfig -Destination "$ArchConfig.antes-remoto" -Force }
   if (-not ($j.PSObject.Properties.Name -contains 'Panel')) { $j | Add-Member -NotePropertyName Panel -NotePropertyValue ([pscustomobject]@{}) }
   $j.Panel | Add-Member -NotePropertyName HostRemoto -NotePropertyValue $hostRemoto -Force
   $j.Panel | Add-Member -NotePropertyName PuertoRemoto -NotePropertyValue $Puerto -Force
+  $j.Panel | Add-Member -NotePropertyName PuertoPublico -NotePropertyValue $publico -Force
   [IO.File]::WriteAllText($ArchConfig, (ConvertTo-Json -InputObject $j -Depth 10), $Utf8)
 }
 
@@ -98,8 +105,8 @@ function Invoke-Revocar {
 
 function Invoke-Estado {
   Write-Host ''
-  Write-Host ("Nombre publico : {0}" -f $(if ($HostActual) { $HostActual } else { '(no activado)' }))
-  Write-Host ("Puerto interno : 127.0.0.1:{0} (destino del tunel de zrok)" -f $Puerto)
+  Write-Host ("Direccion      : {0}" -f $(if (-not $HostActual) { '(no activado)' } elseif ($PublicoActual -eq 443) { "https://$HostActual" } else { "https://$($HostActual):$PublicoActual" }))
+  Write-Host ("Puerto interno : 127.0.0.1:{0} (destino del tunel)" -f $Puerto)
   Write-Host ("Clave          : {0}" -f $(if (Test-Path -LiteralPath $ArchClave) { "puesta el $((Read-ClaveArchivo).fecha)" } else { 'sin clave (no se puede entrar desde afuera)' }))
   if ($HostActual) {
     $res = (netsh http show urlacl url="http://$($HostActual):$Puerto/" | Out-String)
@@ -118,9 +125,10 @@ function Invoke-Estado {
 
 function Invoke-Activar {
   if (-not (Test-Admin)) { throw 'Activar necesita administrador (lo hace Acceso-Remoto.bat).' }
-  $n = $Nombre.Trim().ToLower() -replace '^https?://', '' -replace '/.*$', ''
+  $n = $Nombre.Trim().ToLower() -replace '^https?://', '' -replace '/.*$', '' -replace ':\d+$', ''
   if ($n -and $n -notmatch '\.') { $n = "$n.shares.zrok.io" }
   if ($n -notmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$') { throw "Nombre invalido: '$Nombre'" }
+  $pub = $(if ($PuertoPublico -ge 1 -and $PuertoPublico -le 65535) { $PuertoPublico } elseif ($n -like '*.ts.net') { 8443 } else { 443 })
   if (-not $Usuario) { throw 'Falta -Usuario (la cuenta con la que corre el panel).' }
   if ($HostActual -and $HostActual -ne $n) { netsh http delete urlacl url="http://$($HostActual):$Puerto/" | Out-Null }
   netsh http delete urlacl url="http://$($n):$Puerto/" 2>$null | Out-Null
@@ -130,9 +138,9 @@ function Invoke-Activar {
   # Windows escucha ese nombre en todas las placas: el firewall corta la red y el panel igual rechaza lo que no venga de esta PC
   Get-NetFirewallRule -DisplayName $ReglaFirewall -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   New-NetFirewallRule -DisplayName $ReglaFirewall -Direction Inbound -Protocol TCP -LocalPort $Puerto -Action Block -Profile Any | Out-Null
-  Write-Host "Firewall: bloqueado el puerto $Puerto desde la red (zrok2 entra por 127.0.0.1, no le afecta)."
-  Set-ConfigPanel $n
-  Write-Host "config.local.json: Panel.HostRemoto = $n (copia anterior en config.local.json.antes-remoto)"
+  Write-Host "Firewall: bloqueado el puerto $Puerto desde la red (el tunel entra por 127.0.0.1, no le afecta)."
+  Set-ConfigPanel $n $pub
+  Write-Host "config.local.json: Panel.HostRemoto = $n, PuertoPublico = $pub (copia anterior en config.local.json.antes-remoto)"
   Reiniciar-Panel
   if (-not (Test-Path -LiteralPath $ArchClave)) { Write-Host 'Falta poner la clave del panel: sin clave nadie puede entrar desde afuera.' -ForegroundColor Yellow }
 }
@@ -147,7 +155,7 @@ function Invoke-Desactivar {
     Write-Host 'Nombre publico quitado de config.local.json.'
     Reiniciar-Panel
   }
-  Write-Host 'El tunel de zrok sigue publicado: para sacarlo, usa la baja de la skill publicar-con-zrok.'
+  Write-Host 'El tunel sigue publicado: Tailscale -> tailscale serve --https=8443 off; zrok -> baja de la skill publicar-con-zrok.'
 }
 
 if ($Clave) { Invoke-Clave; return }
@@ -162,14 +170,14 @@ while ($true) {
   Write-Host ''
   Write-Host '  1. Poner o cambiar la clave del panel'
   Write-Host '  2. Cerrar todas las sesiones de afuera'
-  Write-Host '  3. Activar con un nombre de zrok (pide administrador)'
+  Write-Host '  3. Activar con un nombre de Tailscale o zrok (pide administrador)'
   Write-Host '  4. Apagar el acceso de afuera'
   Write-Host '  0. Salir'
   switch (Read-Host 'Opcion') {
     '1' { Invoke-Clave }
     '2' { Invoke-Revocar }
     '3' {
-      $n = Read-Host 'Nombre de zrok del panel (por ejemplo panel-x7k2q)'
+      $n = Read-Host 'Nombre (Tailscale: pc.tailxxxx.ts.net; zrok: panel-x7k2q)'
       if ($n) {
         $args2 = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Activar -Nombre "{1}" -Usuario "{2}"' -f $PSCommandPath, ($n -replace '[^A-Za-z0-9.:/-]', ''), "$env:USERDOMAIN\$env:USERNAME"
         Start-Process powershell.exe -Verb RunAs -ArgumentList $args2

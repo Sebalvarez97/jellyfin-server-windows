@@ -32,7 +32,8 @@
     "MinutosReporte": 60,
     "Avisos": true,
     "PuertoRemoto": 8098,
-    "HostRemoto": ""
+    "HostRemoto": "",
+    "PuertoPublico": 443
   },
   "Ingesta": {
     "Carpeta": "input",

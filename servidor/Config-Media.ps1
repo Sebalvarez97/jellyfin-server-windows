@@ -23,9 +23,10 @@ $Predeterminado = [ordered]@{
   # libres reanuda las que detuvo. Revisa cada Segundos.
   Espacio          = [ordered]@{ PausarGB = 50; ReanudarGB = 60; Segundos = 60 }
   # Panel siempre activo (panel\Panel-Media.ps1): puerto fijo en 127.0.0.1 y cada cuantos minutos revisa cada cosa.
-  # HostRemoto: nombre publico de zrok del panel (vacio = sin acceso desde afuera); lo pone panel\Panel-Remoto.ps1
+  # HostRemoto: nombre del panel desde afuera (Tailscale *.ts.net o zrok; vacio = sin acceso desde afuera) y
+  # PuertoPublico: el puerto HTTPS que ve el navegador (8443 con tailscale serve, 443 con zrok); lo pone panel\Panel-Remoto.ps1
   Panel            = [ordered]@{ Puerto = 8099; MinutosSalud = 5; MinutosDiagnostico = 15; MinutosEspacio = 30; MinutosReporte = 60; Avisos = $true
-                                 PuertoRemoto = 8098; HostRemoto = '' }
+                                 PuertoRemoto = 8098; HostRemoto = ''; PuertoPublico = 443 }
   # Ingesta (Ingesta-Media.ps1): carpeta donde se pega lo bajado por fuera de Seerr. Relativa a Raiz y en el
   # MISMO disco que la biblioteca. SeriesProtegidas: TVDB ids que nunca se importan solos (van a _revisar).
   Ingesta          = [ordered]@{ Carpeta = 'input'; EsperaSegundos = 60; BarridoSegundos = 120; Modo = 'mover'; AgregarNuevos = $true

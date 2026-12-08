@@ -79,7 +79,7 @@ async function api(ruta, opciones = {}) {
     if (cfg.remoto) { reconectando(true); throw new Error('Sin conexión con la PC, reintentando…'); }
     panelCaido(); throw new Error('Sin conexión con el panel');
   }
-  // zrok contesta 502/504 cuando el tunel o la PC no responden
+  // el tunel (zrok o tailscale serve) contesta 502/504 cuando el panel o la PC no responden
   if (cfg.remoto && (r.status === 502 || r.status === 504)) { reconectando(true); throw new Error('La PC no responde, reintentando…'); }
   if (cfg.remoto && fallasRed) reconectando(false);
   if (r.status === 401 && cfg.remoto) { location.href = '/entrar'; throw new Error('Hay que entrar de nuevo'); }
@@ -90,7 +90,7 @@ async function api(ruta, opciones = {}) {
   if (!r.ok) throw new Error((j && j.error) || txt || `HTTP ${r.status}`);
   return j;
 }
-// Desde afuera (por zrok) solo algunas acciones: lo que pide permiso de administrador (nadie lo puede aceptar a
+// Desde afuera solo algunas acciones: lo que pide permiso de administrador (nadie lo puede aceptar a
 // distancia) o borra para siempre queda para la PC de casa. El panel lo vuelve a chequear del lado del servidor.
 function soloCasa(tipo, op) {
   if (!cfg.remoto) return false;
@@ -123,7 +123,7 @@ function modoRemoto() {
   document.body.prepend(h('div', { id: 'reconectando', class: 'reconectando', hidden: true, role: 'status' },
     h('span', { class: 'girando' }), ' Sin conexión con la PC · reintentando solo…'));
   const vence = cfg.sesionVence ? new Date(cfg.sesionVence) : null;
-  $('.barra .sub').textContent = 'Desde afuera (por zrok)' + (vence ? ` · sesión hasta el ${vence.toLocaleDateString('es-AR')}` : '');
+  $('.barra .sub').textContent = 'Desde afuera' + (vence ? ` · sesión hasta el ${vence.toLocaleDateString('es-AR')}` : '');
   $('.barra-der').prepend(h('span', { class: 'pill pill-remoto', text: 'Desde afuera' }));
   $('.barra-der').append(h('button', { class: 'btn', text: 'Salir', onclick: salirRemoto }));
   $('main').prepend(h('p', { class: 'nota info', text: 'Estás entrando desde afuera: podés mirar todo y hacer lo que no pide permiso de administrador ni borra para siempre. Lo demás aparece desactivado y se hace desde la PC de casa.' }));
