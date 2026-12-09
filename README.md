@@ -35,7 +35,8 @@ Hay dos versiones con la misma configuración:
 | [Prowlarr](https://prowlarr.com) | Administra los indexadores y los comparte |
 | [qBittorrent](https://www.qbittorrent.org) | Cliente de descarga |
 | [Bazarr](https://www.bazarr.media) | Subtítulos: latino, con respaldo en español e inglés |
-| [zrok](https://zrok.io) (opcional) | Acceso desde fuera de casa sin abrir puertos (sirve con CGNAT) |
+| [Tailscale](https://tailscale.com) (opcional) | Acceso desde fuera de casa solo para tus dispositivos, sin abrir puertos (sirve con CGNAT) |
+| [zrok](https://zrok.io) (opcional) | Jellyfin para una tele sin Tailscale, a demanda desde el panel |
 
 ## Por qué Windows: la placa de video NVIDIA
 

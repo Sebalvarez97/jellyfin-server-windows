@@ -27,7 +27,8 @@ Una PC con Windows funciona como servidor de películas y series para la casa. A
 | Prowlarr | Indexadores | 9696 | `127.0.0.1` | Servicio, LocalService |
 | qBittorrent | Descargas | 8080 | `127.0.0.1` | Usuario restringido (`media`), tarea programada |
 | Bazarr | Subtítulos | 6767 | `127.0.0.1` | Servicio, LocalService |
-| zrok (opcional) | Acceso desde fuera de casa (Jellyfin, Seerr y el panel) | — | Túnel saliente | Tareas programadas, LocalService |
+| Tailscale (opcional, recomendado) | Acceso desde fuera de casa solo para tus dispositivos (Jellyfin, Seerr y el panel) | — | Red privada (WireGuard) | Servicio de Windows |
+| zrok (opcional) | Jellyfin para aparatos sin Tailscale (una tele de afuera), a demanda | — | Túnel saliente | Tarea programada, LocalService |
 | Ingesta | Importa lo que se pega en `input`, vía Radarr/Sonarr | — | — | Tarea programada "Media - Ingesta", LocalService |
 | Guardián de espacio | Detiene las descargas si el disco se está por llenar y las reanuda cuando hay lugar | — | — | Tarea programada "Media - Espacio libre", LocalService |
 | Red visible (opcional) | Ping a la red de la casa cada 2 minutos, para que el celular y la tele no "pierdan" a la PC (`Instalar-RedVisible.bat`) | — | — | Tarea programada "Media - Red visible", LocalService |
@@ -88,10 +89,11 @@ Si el audio no está en español, Bazarr baja subtítulos con el perfil **"Latin
 - qBittorrent, que es lo más expuesto, corre con un usuario estándar propio, oculto del inicio de sesión, y no descarga ejecutables (`*.exe`, `*.lnk`, `*.scr` y otros).
 - Desde la red de la casa solo se ven Jellyfin y Seerr.
 - Radarr, Sonarr y Prowlarr escuchan en `127.0.0.1` y exigen **Allowed Hosts**: `localhost,127.0.0.1,host.docker.internal`. Seerr los alcanza igual, porque Docker Desktop reenvía por localhost.
-- Para el acceso remoto se usa zrok, un túnel saliente que no abre puertos en el router. En Jellyfin:
-  - Redes LAN: solo la red de la casa.
-  - Proxies conocidos: `127.0.0.1, 10.0.0.0/8`.
-  - Límite de bitrate remoto: 4 Mbps.
+- Desde afuera se entra por **Tailscale** (nada queda en internet): Jellyfin `http://<pc>:8096`, Seerr `http://<pc>:5055` y el panel `https://<pc>.<tailnet>.ts.net:8443`.
+- **zrok solo para Jellyfin y a demanda** (`Tunel-zrok.ps1 -Servicio Jellyfin -Interruptor`): arranca apagado y se prende desde el panel (fila "Túnel Jellyfin" → "Prender 24 h", también desde afuera por Tailscale, sin UAC). El panel escribe `C:\ProgramData\MediaStack\control\zrok-jellyfin.json` (solo tu usuario lo escribe; LocalService lo lee) y el túnel se apaga solo al vencer. En Jellyfin:
+  - Redes LAN: la red de la casa y, con Tailscale, `100.64.0.0/10` y `fd7a:115c:a1e0::/48`: por la tailnet, calidad completa.
+  - Proxies conocidos: `127.0.0.1, 10.0.0.0/8` (zrok manda la IP real en X-Forwarded-For).
+  - Límite de bitrate remoto: 4 Mbps (queda para zrok, que tiene 5 GB por día).
   - Bloqueo tras 5 intentos fallidos.
 
 ## Mantenimiento automático

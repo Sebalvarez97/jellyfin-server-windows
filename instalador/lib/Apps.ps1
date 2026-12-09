@@ -204,7 +204,9 @@ function Set-Jellyfin($cfg) {
   }
 
   $red = Invoke-Api "$base/System/Configuration/network" GET $null $H
-  $red.LocalNetworkSubnets = @(@($cfg.RedLocal, '127.0.0.0/8') | Where-Object { $_ })
+  # Con Tailscale, lo que llega por la tailnet es de casa: calidad completa (el limite de 4 Mbps queda para zrok)
+  $tailnet = $(if (Test-Path -LiteralPath 'C:\Program Files\Tailscale\tailscale.exe') { '100.64.0.0/10', 'fd7a:115c:a1e0::/48' })
+  $red.LocalNetworkSubnets = @(@($cfg.RedLocal, '127.0.0.0/8') + @($tailnet) | Where-Object { $_ })
   if ($cfg.Zrok.Habilitado) { $red.KnownProxies = @('127.0.0.1', '10.0.0.0/8') }
   $null = Invoke-Api "$base/System/Configuration/network" POST $red $H
   $srv = Invoke-Api "$base/System/Configuration" GET $null $H

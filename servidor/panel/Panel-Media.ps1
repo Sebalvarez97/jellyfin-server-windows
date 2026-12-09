@@ -203,10 +203,29 @@ function Get-Tuneles {
   }
 }
 $Tuneles = @(Get-Tuneles)
+# Interruptor (Tunel-zrok.ps1 -Interruptor): el tunel solo se publica mientras su archivo de control diga encendido
+# y no haya pasado 'hasta'. Lo escribe el panel (sin administrador); el tunel (LocalService) solo lo lee.
+$DirControlZrok = 'C:\ProgramData\MediaStack\control'
+function Get-Interruptor([string]$app) {
+  $f = Join-Path $DirControlZrok "zrok-$($app.ToLower()).json"
+  if (-not (Test-Path -LiteralPath $f)) { return $null }
+  $c = $null; try { $c = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+  $hasta = [datetime]::MinValue; try { $hasta = [datetime]$c.hasta } catch {}
+  [ordered]@{ prendido = [bool]($c -and $c.encendido -and $hasta -gt (Get-Date)); hasta = $hasta.ToString('s') }
+}
+function Set-Interruptor([string]$app, [bool]$prender, [int]$horas) {
+  $ahora = Get-Date
+  $hasta = $(if ($prender) { $ahora.AddHours($horas) } else { $ahora })
+  $o = [ordered]@{ encendido = $prender; hasta = $hasta.ToString('s'); cambio = $ahora.ToString('s') }
+  [IO.File]::WriteAllText((Join-Path $DirControlZrok "zrok-$($app.ToLower()).json"), (ConvertTo-Json -InputObject $o), (New-Object Text.UTF8Encoding($false)))
+  $hasta
+}
 
 function Test-Tuneles {
   $r = @{}
   foreach ($t in $Tuneles) {
+    $i = Get-Interruptor $t.App
+    if ($i -and -not $i.prendido) { $r[$t.Nombre] = @{ ok = $null; apagado = $true; codigo = 0; ms = $null; fecha = (Get-Date).ToString('s') }; continue }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $ok = $false; $codigo = 0
     try { $resp = Invoke-WebRequest -Uri ($t.Url + $t.Prueba) -UseBasicParsing -TimeoutSec 15; $ok = $true; $codigo = [int]$resp.StatusCode }
@@ -291,9 +310,11 @@ function Get-Estado {
   $pub = $(if ($Cache['zrok']) { $Cache['zrok'].Valor } else { @{} })
   foreach ($t in $Tuneles) {
     $p = $pub[$t.Nombre]
+    $i = Get-Interruptor $t.App
+    if ($p -and $p.apagado -and -not ($i -and -not $i.prendido)) { $p = $null }   # lo acaban de prender: todavia no se probo
     $filas.Add([ordered]@{
-      id = 'zrok-' + $t.App.ToLower(); nombre = "Tunel $($t.App)"; tipo = 'tunel'
-      estado = $(if ($zp) { 'Running' } else { 'Stopped' }); procesos = $zp
+      id = 'zrok-' + $t.App.ToLower(); nombre = "Tunel $($t.App)"; tipo = 'tunel'; app = $t.App; interruptor = $i
+      estado = $(if ($i -and -not $i.prendido) { 'Apagado' } elseif ($zp) { 'Running' } else { 'Stopped' }); procesos = $zp
       cuenta = 'LocalService'; cuentaEsperada = 'LocalService'; cuentaOk = $true
       responde = $(if ($p) { $p.ok } else { $null }); ms = $(if ($p) { $p.ms } else { $null })
       web = $t.Url
@@ -643,7 +664,9 @@ function Get-Diagnostico {
     $c = Api jellyfin 'System/Configuration' 'GET' $null 5
     $lan = @($n.LocalNetworkSubnets); $prox = @($n.KnownProxies)
     # 10.0.0.0/8 = los servidores de zrok, solo hace falta si el acceso remoto esta habilitado
-    $faltan = @(@($cfg.RedLocal, '127.0.0.0/8') | Where-Object { $_ -and $_ -notin $lan }) + @(@($(if ($cfg.Zrok.Habilitado) { '10.0.0.0/8' })) | Where-Object { $_ -and $_ -notin $prox })
+    # 100.64.0.0/10 = la tailnet (si esta Tailscale): lo que entra por ahi es de casa, sin el limite de afuera
+    $tailnet = $(if (Test-Path -LiteralPath 'C:\Program Files\Tailscale\tailscale.exe') { '100.64.0.0/10' })
+    $faltan = @(@($cfg.RedLocal, '127.0.0.0/8', $tailnet) | Where-Object { $_ -and $_ -notin $lan }) + @(@($(if ($cfg.Zrok.Habilitado) { '10.0.0.0/8' })) | Where-Object { $_ -and $_ -notin $prox })
     $sinLimite = (-not $c.RemoteClientBitrateLimit)
     $(if ($faltan) { 'falla' } elseif ($sinLimite) { 'aviso' } else { 'ok' }), @{ key = $true; lan = $lan; proxies = $prox; faltan = $faltan; bitrate = $c.RemoteClientBitrateLimit }
   }
@@ -685,7 +708,9 @@ function Get-Diagnostico {
         if ($linea -match '\b429\b|Too Many Requests') { $r429++ }
       }
       $p = $pub[$t.Nombre]
-      $tun += [ordered]@{ app = $t.App; url = $t.Url; ok = [bool]($p -and $p.ok); codigo = $(if ($p) { $p.codigo } else { 0 }); ms = $(if ($p) { $p.ms } else { $null }); errores = $err; dns = $dns; r429 = $r429 }
+      $i = Get-Interruptor $t.App
+      $apagado = [bool]($i -and -not $i.prendido)
+      $tun += [ordered]@{ app = $t.App; url = $t.Url; apagado = $apagado; hasta = $(if ($i) { $i.hasta } else { $null }); ok = [bool]($apagado -or ($p -and $p.ok)); codigo = $(if ($p) { $p.codigo } else { 0 }); ms = $(if ($p) { $p.ms } else { $null }); errores = $err; dns = $dns; r429 = $r429 }
     }
     $proc = @(Get-Process zrok2 -ErrorAction SilentlyContinue).Count
     $estado = $(if ($tun | Where-Object { -not $_.ok }) { 'falla' } elseif ($tun | Where-Object { $_.r429 -or $_.dns }) { 'aviso' } else { 'ok' })
@@ -1198,6 +1223,18 @@ function Invoke-Accion($a) {
       if ($a.op -eq 'iniciar') { return Start-Elevado 'Iniciar' $clave "$tn`: iniciar" }
       throw 'Operacion no permitida'
     }
+    'zrok-interruptor' {
+      $t = $Tuneles | Where-Object { $_.App -eq [string]$a.objetivo }
+      if (-not $t -or -not (Get-Interruptor $t.App)) { throw 'Ese tunel no tiene interruptor' }
+      if ([string]$a.op -eq 'prender') {
+        $horas = [int]$a.horas; if ($horas -notin 6, 24, 72) { $horas = 24 }
+        $hasta = Set-Interruptor $t.App $true $horas
+        Show-AvisoSeguridad (T "zrok de $($t.App): prendido") ((T "$($t.App) qued\u00f3 publicado en internet hasta el ") + $hasta.ToString('dd/MM HH:mm') + (T '. Se apaga solo.'))
+      }
+      elseif ([string]$a.op -eq 'apagar') { $null = Set-Interruptor $t.App $false 0; Log "zrok de $($t.App): apagado desde el panel" }
+      else { throw 'Operacion no permitida' }
+      return [ordered]@{ ok = $true; interruptor = (Get-Interruptor $t.App) }
+    }
     'qbit-cerrar-copia' {
       $propias = Get-QbitPropias
       foreach ($p in $propias) { Stop-Process -Id $p -ErrorAction SilentlyContinue }
@@ -1345,7 +1382,7 @@ $ArchSesionesRemotas = Join-Path $DirEstado 'remoto-sesiones.json'   # lo escrib
 $CookieRemota = '__Host-panel'      # __Host-: el navegador la exige Secure, sin dominio y en "/"
 $DiasSesion = 30
 $IntentosAntesDeBloqueo = 5
-$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar', 'ingesta:ignorar', 'ingesta:dejar-de-ignorar')
+$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar', 'ingesta:ignorar', 'ingesta:dejar-de-ignorar', 'zrok-interruptor')
 $Remoto = @{ Clave = $null; ClaveFecha = [datetime]::MinValue; Generacion = 0; Sesiones = @{}; Fallos = 0; Bloqueos = 0; BloqueadoHasta = [datetime]::MinValue }
 
 function Test-AccionRemota($a) {
@@ -1854,6 +1891,7 @@ if (Test-Path -LiteralPath $ArchVistasIng) { try { @(Get-Content -LiteralPath $A
 
 # Mismo criterio que estadoServicio() en app.js
 function Test-Caido($s) {
+  if ($s.estado -eq 'Apagado') { return $false }   # tunel con interruptor, apagado a proposito
   if ($s.tipo -eq 'contenedor') {
     if (-not $s.docker) { return $true }
     if (-not $s.motor) { return $false }

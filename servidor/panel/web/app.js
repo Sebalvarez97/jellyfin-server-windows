@@ -42,7 +42,7 @@ function duracion(seg) {
 function fecha(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
-  return isNaN(d) ? iso : d.toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return isNaN(d) ? iso : d.toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 }
 function hace(iso) {
   if (!iso) return '';
@@ -254,6 +254,7 @@ function estadoServicio(s) {
       if (s.responde === false) return ['falla', s.tipo === 'tunel' ? 'No responde desde internet' : 'Corre pero no responde'];
       if (s.responde == null) return ['ok', 'Corriendo'];
       return ['ok', s.tipo === 'tunel' ? 'Responde desde internet' : 'Funcionando'];
+    case 'Apagado': return ['ok', 'Apagado: se prende cuando haga falta'];
     case 'StartPending': return ['aviso', 'Arrancando…'];
     case 'StopPending': return ['aviso', 'Deteniéndose…'];
     case 'NoExiste': return ['falla', 'No está instalado como servicio'];
@@ -330,7 +331,14 @@ function botonesServicio(s) {
     }, !corriendo, 'tarea'));
     if (s.propias && s.propias.length) b.push(btn('Cerrar copia personal', 'qbit-copia', cerrarCopiaQbit, true, 'qbit-cerrar-copia'));
   }
-  if (s.tipo === 'tunel' && s.estado !== 'Running') b.push(btn('Iniciar', s.id, () => iniciarTunel(s.id, s.nombre), true, 'tarea'));
+  if (s.tipo === 'tunel' && s.interruptor) {
+    const k = s.id + ':interruptor';
+    if (s.interruptor.prendido) {
+      b.push(btn('Apagar', k, () => interruptorZrok(s, false), true, 'zrok-interruptor'));
+      b.push(btn('24 h más', k, () => interruptorZrok(s, true), false, 'zrok-interruptor'));
+    } else b.push(btn('Prender 24 h', k, () => interruptorZrok(s, true), false, 'zrok-interruptor'));
+  }
+  if (s.tipo === 'tunel' && s.estado !== 'Running' && s.estado !== 'Apagado') b.push(btn('Iniciar', s.id, () => iniciarTunel(s.id, s.nombre), true, 'tarea'));
   if (s.tipo === 'contenedor') {
     if (!s.docker) b.push(btn('Abrir Docker Desktop', 'docker', abrirDocker, true, 'docker-abrir'));
     else if (s.motor && s.contenedor !== 'running') b.push(btn('Iniciar', s.id, () => contenedor(s.id, 'iniciar'), true, 'contenedor'));
@@ -357,6 +365,22 @@ async function cerrarCopiaQbit() {
       h('p', { class: 'tenue', text: `Esa copia no usa la configuración del servidor y descarga con tus permisos, así que puede tocar tus documentos. La copia buena es la que corre como ${cfg.usuarioDescargas}.` }))
   });
   if (ok) ejecutar('qbit-copia', { tipo: 'qbit-cerrar-copia' }, 'Cerrar la copia personal de qBittorrent');
+}
+function fechaHora(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+}
+async function interruptorZrok(s, prender) {
+  const app = s.app || s.nombre.replace(/^Tunel /, '');
+  const ok = await confirmar({
+    titulo: prender ? `Publicar ${app} en internet por 24 h` : `Sacar ${app} de internet`, boton: prender ? 'Prender' : 'Apagar',
+    cuerpo: prender
+      ? h('div', {},
+          h('p', { text: `Se publica ${app} por zrok, para entrar desde una tele o un aparato sin Tailscale. Se apaga solo en 24 horas (o antes, con "Apagar").` }),
+          h('p', { class: 'tenue', text: 'Mientras esté prendido, cualquiera que tenga la dirección llega a la pantalla de entrada de ' + app + ' (sigue pidiendo usuario y clave), y lo que se mire cuenta para los 5 GB diarios de zrok. Tarda unos 20 segundos en quedar arriba.' }))
+      : h('p', { text: `Se corta el túnel de zrok y ${app} queda solo para tu casa y Tailscale.` })
+  });
+  if (ok) ejecutar(s.id + ':interruptor', { tipo: 'zrok-interruptor', objetivo: app, op: prender ? 'prender' : 'apagar', horas: 24 }, `zrok de ${app}: ${prender ? 'prender' : 'apagar'}`);
 }
 async function iniciarTunel(id, nombre) {
   const ok = await confirmar({
@@ -413,6 +437,8 @@ function renderServicios() {
     return h('tr', {},
       h('td', {}, h('div', { class: 'nombre-app', text: s.nombre.replace(/^Tunel/, 'Túnel') }), h('div', { class: 'tenue chico', text: tipo + (verDe[s.id] ? ' · ' + String(verDe[s.id]).replace(/^v/, '') : '') })),
       h('td', {}, h('span', { class: 'estado-celda' }, h('span', { class: 'punto ' + nivel }), texto),
+        s.tipo === 'tunel' && s.interruptor && s.interruptor.prendido ? h('div', { class: 'tenue chico', text: 'Publicado hasta el ' + fechaHora(s.interruptor.hasta) + ' · se apaga solo' }) : null,
+        s.tipo === 'tunel' && s.interruptor && !s.interruptor.prendido ? h('div', { class: 'tenue chico', text: 'En casa y en el celular se entra por Tailscale' }) : null,
         s.tipo === 'tunel' && s.ms ? h('div', { class: 'tenue chico', text: `${nf1.format(s.ms / 1000)} s desde internet` }) : null),
       h('td', {}, cuenta),
       h('td', { class: 'acc' }, botonesServicio(s)));
@@ -661,10 +687,10 @@ const DIAG = {
     detalle: d => !d.key ? `La API key de Jellyfin no funciona (HTTP ${d.codigo || '?'}).`
       : d.faltan.length ? `Falta en la configuración de red: ${d.faltan.join(', ')}.`
         : !d.bitrate ? `No hay límite de bitrate para afuera: alguien remoto puede agotar la subida de la casa${cfg.zrok ? ' y los 5 GB diarios de zrok' : ''}.`
-          : `Redes LAN${cfg.zrok ? ', proxies de zrok' : ''} y límite remoto de ${nf1.format(d.bitrate / 1e6)} Mbps en su lugar.`,
+          : `Redes LAN${(d.lan || []).includes('100.64.0.0/10') ? ' (con Tailscale como casa)' : ''}${cfg.zrok ? ', proxies de zrok' : ''} y límite remoto de ${nf1.format(d.bitrate / 1e6)} Mbps en su lugar.`,
     antes: 'Desde afuera Jellyfin veía las conexiones como locales y no aplicaba el límite: faltaban las redes LAN o los proxies conocidos (10.0.0.0/8, los de zrok), o no se había tocado Guardar.',
     hacer: d => !d.key ? `Crear una key en Jellyfin → Panel de control → Claves de API y guardarla en ${cfg.archivoKeyJellyfin}. Va en el encabezado Authorization (X-Emby-Token ya no anda).`
-      : `Jellyfin → Panel de control → Redes: LAN = ${[cfg.redLocal, '127.0.0.0/8'].filter(Boolean).join(', ')}` +
+      : `Jellyfin → Panel de control → Redes: LAN = ${[cfg.redLocal, '127.0.0.0/8'].concat(d.faltan.includes('100.64.0.0/10') || (d.lan || []).includes('100.64.0.0/10') ? ['100.64.0.0/10 (Tailscale)'] : []).filter(Boolean).join(', ')}` +
         (cfg.zrok ? ' · Proxies conocidos = 127.0.0.1, 10.0.0.0/8' : '') + ' · Reproducción → límite por internet 4 Mbps. Guardar y reiniciar Jellyfin.'
   },
   'ip-fija': {
@@ -687,7 +713,7 @@ const DIAG = {
   zrok: {
     titulo: 'Acceso desde afuera (zrok)',
     detalle: d => d.habilitado === false ? 'Deshabilitado en config.local.json: no hay túneles para revisar.' : [
-      lista(d.tuneles.map(t => h('span', {}, h('b', { text: t.app }), t.ok ? ` responde (${nf1.format(t.ms / 1000)} s)` : ` NO responde${t.codigo ? ' (HTTP ' + t.codigo + ')' : ''}`,
+      lista(d.tuneles.map(t => h('span', {}, h('b', { text: t.app }), t.apagado ? ' apagado a propósito (se prende desde la fila del túnel)' : t.ok ? ` responde (${nf1.format(t.ms / 1000)} s)` : ` NO responde${t.codigo ? ' (HTTP ' + t.codigo + ')' : ''}`,
         h('span', { class: 'tenue', text: ` · en 24 h: ${t.errores} errores${t.dns ? `, ${t.dns} de DNS` : ''}${t.r429 ? `, ${t.r429} por 429` : ''}` })))),
       h('p', { class: 'tenue chico', text: `${plural(d.procesos, 'proceso', 'procesos')} zrok2 corriendo.` })],
     antes: 'Si se mata zrok a la fuerza sin borrar el share, el nombre queda ocupado; y los reintentos rápidos provocan error 429 por varios minutos. Los scripts de los túneles ya borran shares huérfanos y esperan entre intentos. Los errores de DNS vienen del router.',

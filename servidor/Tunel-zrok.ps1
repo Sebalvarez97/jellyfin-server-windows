@@ -24,6 +24,11 @@
                tiene la verificacion en dos pasos de Google y no se puede adivinar).
    -ConClave   zrok pide usuario y contrasena (los escribis vos aca; quedan en el script del tunel).
   Jellyfin y Seerr van sin barrera: las apps de la tele y del celular no saben pasar por el login de zrok.
+
+  -Interruptor  el tunel solo se publica mientras el interruptor este prendido (por ejemplo, Jellyfin para una
+               tele fuera de casa; en casa y en el celular se entra por Tailscale). Arranca APAGADO. Lo prende y
+               lo apaga el panel sin administrador: escribe C:\ProgramData\MediaStack\control\zrok-<servicio>.json
+               ({ encendido, hasta }) y el tunel se apaga solo al llegar a 'hasta'.
 #>
 param(
   [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Servicio = 'Jellyfin',
@@ -33,6 +38,7 @@ param(
   [string]$Esperado,
   [switch]$ConGoogle,
   [switch]$ConClave,
+  [switch]$Interruptor,
   [string]$Base = 'C:\ProgramData\zrok',
   [string]$Exe,
   [string]$Entorno
@@ -56,6 +62,9 @@ if (-not $Exe) { $Exe = $cfg.Zrok.Exe }
 if (-not $Entorno) { $Entorno = $cfg.Zrok.Entorno }
 if (-not $Nombre) { throw "Falta el nombre reservado de zrok para $Servicio (-Nombre, o Zrok.Nombre$Servicio en config.local.json)" }
 if ($ConGoogle -and $ConClave) { throw 'Elegi -ConGoogle o -ConClave, no los dos.' }
+if ($Interruptor -and ($ConGoogle -or $ConClave)) { throw '-Interruptor no se combina con -ConGoogle ni -ConClave.' }
+$dirControl = 'C:\ProgramData\MediaStack\control'
+$control = Join-Path $dirControl "zrok-$($Servicio.ToLower()).json"
 $tarea = "zrok $Servicio"
 $home2 = Join-Path $Base 'home'
 $script = Join-Path $Base "tunel-$Nombre.ps1"
@@ -168,6 +177,78 @@ while (`$true) {
   Start-Sleep -Seconds `$espera
 }
 "@
+if ($Interruptor) {
+  # Mismo tunel, pero solo mientras el archivo de control diga encendido y no haya pasado 'hasta'.
+  # zrok2 corre como proceso aparte para poder cortarlo y borrar el share apenas se apaga.
+  $tunel = @'
+# Generado por Tunel-zrok.ps1 -Interruptor - comparte __SERVICIO__ por zrok solo mientras el interruptor este prendido
+$env:USERPROFILE = '__HOME__'
+$zrok = '__EXE__'
+$log = '__HOME__\zrok-__NOMBRE__.log'
+$control = '__CONTROL__'
+$destino = '__DESTINO__'
+function Log([string]$m) { "$(Get-Date -Format s) $m" | Out-File $log -Append -Encoding utf8 }
+function Test-Prendido {
+  try { $c = Get-Content -LiteralPath $control -Raw -ErrorAction Stop | ConvertFrom-Json; return ([bool]$c.encendido -and [datetime]$c.hasta -gt (Get-Date)) }
+  catch { return $false }
+}
+function Remove-Shares {
+  $json = (& $zrok list shares --json --target $destino 2>&1) -join "`n"
+  foreach ($m in [regex]::Matches($json, '"(?:shareToken|token)"\s*:\s*"([^"]+)"')) {
+    Log "borrando share $($m.Groups[1].Value)"
+    & $zrok delete share $m.Groups[1].Value 2>&1 | ForEach-Object { "$_" } | Out-File $log -Append -Encoding utf8
+  }
+}
+function Add-Salida {
+  foreach ($f in "$log.out", "$log.err") {
+    if (Test-Path $f) { Get-Content $f | Out-File $log -Append -Encoding utf8; Remove-Item $f -Force -ErrorAction SilentlyContinue }
+  }
+}
+$espera = 30
+$apagado = $null
+while ($true) {
+  if ((Test-Path $log) -and (Get-Item $log).Length -gt 10MB) { Move-Item $log "$log.1" -Force }
+  if (-not (Test-Prendido)) {
+    if ($apagado -ne $true) { Log 'apagado por el interruptor'; Remove-Shares; $apagado = $true }
+    Start-Sleep -Seconds 10
+    continue
+  }
+  $apagado = $false
+  Remove-Shares
+  Log "iniciando tunel __URL__ -> $destino"
+  $inicio = Get-Date
+  $p = Start-Process -FilePath $zrok -ArgumentList @('share', 'public', $destino, '-n', 'public:__NOMBRE__', '--headless') -NoNewWindow -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+  $null = $p.Handle   # sin esto, ExitCode queda vacio
+  $cortado = $false
+  while (-not $p.HasExited) {
+    Start-Sleep -Seconds 10
+    if (-not (Test-Prendido)) {
+      Log 'apagando por el interruptor'
+      try { $p.Kill(); $null = $p.WaitForExit(10000) } catch {}
+      $cortado = $true
+      break
+    }
+  }
+  Add-Salida
+  if ($cortado) { Remove-Shares; $apagado = $true; $espera = 30; continue }
+  # Si anduvo un buen rato se reintenta enseguida; si falla al toque, cada vez se espera mas (zrok pide backoff)
+  if (((Get-Date) - $inicio).TotalMinutes -ge 10) { $espera = 30 } else { $espera = [Math]::Min($espera * 2, 900) }
+  Log "el tunel termino (codigo $($p.ExitCode)), reintento en $espera s"
+  for ($i = 0; $i -lt $espera; $i += 10) { if (-not (Test-Prendido)) { break }; Start-Sleep -Seconds 10 }
+}
+'@
+  $tunel = $tunel.Replace('__SERVICIO__', $Servicio).Replace('__HOME__', $home2).Replace('__EXE__', $exeDestino).Replace('__NOMBRE__', $Nombre).Replace('__CONTROL__', $control).Replace('__DESTINO__', $Destino).Replace('__URL__', $url)
+  # Carpeta de control: tu usuario la escribe (el panel, sin administrador), LocalService solo la lee
+  New-Item -ItemType Directory -Force -Path $dirControl | Out-Null
+  icacls $dirControl /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${env:USERNAME}:(OI)(CI)M" '*S-1-5-19:(OI)(CI)RX' | Out-Null
+  if ($LASTEXITCODE) { throw "icacls fallo sobre $dirControl" }
+  if (-not (Test-Path -LiteralPath $control)) {
+    $ahora = (Get-Date).ToString('s')
+    [IO.File]::WriteAllText($control, (ConvertTo-Json -InputObject ([ordered]@{ encendido = $false; hasta = $ahora; cambio = $ahora })), (New-Object Text.UTF8Encoding($false)))
+  }
+  icacls "$dirControl\*" /reset /C /Q | Out-Null
+  Write-Host "  Interruptor: $control (arranca apagado; lo prende el panel)"
+}
 Set-Content -LiteralPath $script -Value $tunel -Encoding ASCII
 Write-Host "  $script"
 
@@ -185,6 +266,11 @@ Write-Host '  Arranca al iniciar Windows, aunque nadie inicie sesion.'
 # --- 5. Arrancar y verificar ---
 Paso '5. Arrancar y verificar'
 Start-ScheduledTask -TaskName $tarea
+if ($Interruptor -and -not (Get-Content -LiteralPath $control -Raw | ConvertFrom-Json).encendido) {
+  Write-Host ''
+  Write-Host "Listo. El tunel de $Servicio quedo instalado y APAGADO: se prende desde el panel cuando haga falta ($url)." -ForegroundColor Green
+  return
+}
 $ok = $false
 for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
   Start-Sleep -Seconds 3
