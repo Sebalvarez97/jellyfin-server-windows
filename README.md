@@ -152,6 +152,17 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 | Ordenar una biblioteca que ya tenías | `Reorganizar.bat` |
 | Actualizar los scripts después de un `git pull` | `Desplegar.bat` |
 
+## Asistente de IA
+
+El repo trae un **experto en este servidor** para cualquier asistente de IA: [AGENTS.md](AGENTS.md). Explica cómo está armado, cómo diagnosticar, las trampas que ya costaron horas y las reglas de seguridad.
+
+| Usás… | Qué hacer |
+|---|---|
+| Claude Code, Codex, Cursor, Copilot, Gemini CLI u otro asistente que trabaja en carpetas | Abrí el repo y pedí ayuda: lo lee solo |
+| ChatGPT, Claude.ai, Gemini u otro chat | Subí `AGENTS.md` y la carpeta `docs/` y pedile que siga sus instrucciones |
+
+Cuando resuelvas un problema nuevo con su ayuda, pedile que lo sume a `AGENTS.md` y a `docs/PROBLEMAS.md`: así el experto aprende para el próximo.
+
 ## Estructura del repositorio
 
 ```
@@ -161,6 +172,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 │                                  reorganizar, qBittorrent restringido, túneles zrok, ingesta, panel
 ├── extras\                        Tus pasos adicionales (ver extras\README.md)
 ├── docker\                        Versión Docker para Linux, mini PC o NAS (ver docker\README.md)
+├── AGENTS.md                      Experto para asistentes de IA (CLAUDE.md y GEMINI.md lo importan)
 ├── docs\CONEXION.md               Conectarse: usuarios, Tailscale, apps, si no conecta
 ├── docs\ARQUITECTURA.md           Cómo funciona y por qué
 ├── docs\RESPALDO.md               Respaldo cifrado, restauración y migración
