@@ -101,7 +101,7 @@ Si el audio no está en español, Bazarr baja subtítulos con el perfil **"Latin
 | Tarea | Cuándo | Qué hace |
 |---|---|---|
 | Media - Arranque | 5 min después de iniciar Windows | Revisa servicios, tareas y contenedores, y levanta lo caído |
-| Media - Mantenimiento | Domingos 4:00 | Actualiza Jellyfin, Bazarr, qBittorrent (winget) y Seerr (imagen nueva), revisa todo y genera el reporte de espacio |
+| Media - Mantenimiento | Domingos 4:00 | Actualiza Jellyfin, Bazarr, qBittorrent (winget) y Seerr (imagen nueva), revisa todo, genera el reporte de espacio y hace el respaldo del estado |
 | Media - Espacio libre | Siempre (revisa cada minuto) | Guardián de espacio: ver abajo |
 
 Radarr, Sonarr y Prowlarr se actualizan solos. Los logs quedan en `C:\ProgramData\MediaStack\logs`.
@@ -127,6 +127,30 @@ cada minuto: ¿cuánto queda libre en el disco de la biblioteca?
 - Lo instala el instalador (fase Tareas). En una instalación existente: `Instalar-EspacioLibre.bat`.
 
 Una partición aparte para el servidor daría lo mismo (las descargas no podrían comerse el espacio de tus archivos), pero con más costo: tamaño fijo, mudar la biblioteca y cambiar todas las rutas. Y no protege si el disco se rompe: para eso hace falta un backup.
+
+### Respaldo: receta y estado
+
+Para rearmar el servidor en otra PC, o en una compu dedicada con la versión Docker, hacen falta dos cosas:
+
+| Qué | Dónde queda | Qué incluye |
+|---|---|---|
+| **Receta**: cómo se configura todo | Este repositorio (GitHub) | Puntajes de idioma, perfiles, custom formats, Bazarr, Jellyfin, panel, tareas. El instalador (Windows) o `docker/instalar.sh` la aplican |
+| **Estado**: lo que hay adentro | `Respaldo-Media.ps1`, domingos, en `Respaldo.Carpeta` | Listas de Radarr, Sonarr y Prowlarr; historial de Bazarr; usuarios de Jellyfin, lo visto y en qué minuto quedó cada cosa; pedidos de Seerr; `config.local.json` y `secretos\` |
+
+- Configuración en `config.local.json` → `Respaldo`: `Carpeta` (vacía = no se hace; conviene **otro disco físico**) y `Semanas` (cuántas copias guarda, 8 por defecto).
+- Deja una carpeta por fecha, de unos 10 MB. Adentro hay claves: solo la pueden abrir SYSTEM, Administradores y quien la creó.
+- Las películas y series no se copian: con las listas, Radarr y Sonarr las vuelven a bajar.
+- A mano, como administrador: `powershell -ExecutionPolicy Bypass -File <Raiz>\Respaldo-Media.ps1`.
+
+Para restaurar, después de instalar en la PC nueva:
+
+| App | Cómo |
+|---|---|
+| Radarr, Sonarr, Prowlarr | System → Backup → Restore Backup, con el zip de cada una |
+| Bazarr | System → Backups → subir el zip y Restore |
+| Jellyfin | Panel de control → Copias de seguridad → Restaurar, con el zip `jellyfin-…` |
+| Seerr | `docker stop seerr`, `docker cp db seerr:/app/config/` y `docker cp settings.json seerr:/app/config/`, `docker start seerr` |
+| Esta instalación | `config.local.json` y `secretos\` a la carpeta del servidor (revisar rutas si cambian los discos) |
 
 ## Panel siempre activo
 

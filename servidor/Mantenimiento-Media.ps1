@@ -208,6 +208,15 @@ Invoke-Salud
 if ($Modo -eq 'Completo' -and -not $SoloRevisar) {
   try { & (Join-Path $PSScriptRoot 'Reporte-Espacio.ps1') *>&1 | ForEach-Object { Log "$_" }; Add-Resultado 'Reporte de espacio' $true (Join-Path $cfg.Raiz 'Reporte-espacio.html') }
   catch { Add-Resultado 'Reporte de espacio' $false $_.Exception.Message }
+  # Respaldo del estado (listas, lo visto, pedidos, claves) en otro disco: con esto y el repositorio se rearma todo
+  if ($cfg.Respaldo.Carpeta) {
+    try {
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Respaldo-Media.ps1') *>&1 | ForEach-Object { Log "$_" }
+      Add-Resultado 'Respaldo' ($LASTEXITCODE -eq 0) $cfg.Respaldo.Carpeta
+    }
+    catch { Add-Resultado 'Respaldo' $false $_.Exception.Message }
+  }
+  else { Log 'Respaldo: sin carpeta configurada (config.local.json, Respaldo.Carpeta)' 'WARN' }
 }
 
 $fallas = @($resumen | Where-Object { -not $_.Ok })

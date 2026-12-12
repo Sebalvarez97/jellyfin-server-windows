@@ -19,6 +19,10 @@
     "DiasVisto": 60,
     "UmbralPct": 80
   },
+  "Respaldo": {
+    "Carpeta": "F:\\Respaldo-MediaStack",
+    "Semanas": 8
+  },
   "Espacio": {
     "PausarGB": 50,
     "ReanudarGB": 60,
