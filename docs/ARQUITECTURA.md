@@ -103,6 +103,7 @@ Si el audio no está en español, Bazarr baja subtítulos con el perfil **"Latin
 | Media - Arranque | 5 min después de iniciar Windows | Revisa servicios, tareas y contenedores, y levanta lo caído |
 | Media - Mantenimiento | Domingos 4:00 | Actualiza Jellyfin, Bazarr, qBittorrent (winget) y Seerr (imagen nueva), revisa todo, genera el reporte de espacio y hace el respaldo del estado |
 | Media - Espacio libre | Siempre (revisa cada minuto) | Guardián de espacio: ver abajo |
+| Media - Nombres de capitulos | Todos los días 6:00 | A los capítulos que Jellyfin no encontró en TMDB (aparecen como "Episode #2.1" o con el nombre del archivo) les pone el título que tiene Sonarr y lo bloquea. Pasa con series, sobre todo anime, cuyas temporadas TMDB numera distinto que TVDB. Nombres-Episodios.ps1 -SoloMostrar muestra qué cambiaría |
 
 Radarr, Sonarr y Prowlarr se actualizan solos. Los logs quedan en `C:\ProgramData\MediaStack\logs`.
 

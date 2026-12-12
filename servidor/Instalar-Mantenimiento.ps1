@@ -1,15 +1,18 @@
 <#
-  Instalar-Mantenimiento.ps1 - Crea las dos tareas programadas que ejecutan Mantenimiento-Media.ps1
-  como SYSTEM. Hay que ejecutarlo como administrador: Instalar-Mantenimiento.bat lo pide solo.
+  Instalar-Mantenimiento.ps1 - Crea las tareas programadas de mantenimiento, todas como SYSTEM.
+  Hay que ejecutarlo como administrador: Instalar-Mantenimiento.bat lo pide solo.
 
     "Media - Arranque"        al iniciar Windows, 5 minutos despues: revisa y levanta lo caido
     "Media - Mantenimiento"   domingos 04:00 (o apenas se prenda la PC si estaba apagada):
                               actualiza Jellyfin, Bazarr, qBittorrent y Seerr, y revisa todo
+    "Media - Nombres de capitulos" todos los dias 06:00: pone el titulo de Sonarr a los capitulos
+                              que Jellyfin no encontro (Nombres-Episodios.ps1)
 
   Se puede volver a ejecutar: reemplaza las tareas.
 #>
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'Mantenimiento-Media.ps1'
+$scriptNombres = Join-Path $PSScriptRoot 'Nombres-Episodios.ps1'
 
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -26,12 +29,17 @@ $tareas = @(
      Descripcion = 'Revisa que el servidor de medios este corriendo y levanta lo caido. Log en C:\ProgramData\MediaStack\logs' },
   @{ Nombre = 'Media - Mantenimiento'; Modo = 'Completo'; Limite = 120
      Disparador = $(New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '04:00'); Demora = $null
-     Descripcion = 'Actualiza Jellyfin, Bazarr, qBittorrent y Seerr, y revisa el servidor de medios. Log en C:\ProgramData\MediaStack\logs' }
+     Descripcion = 'Actualiza Jellyfin, Bazarr, qBittorrent y Seerr, y revisa el servidor de medios. Log en C:\ProgramData\MediaStack\logs' },
+  @{ Nombre = 'Media - Nombres de capitulos'; Script = $scriptNombres; Argumentos = ''; Limite = 15
+     Disparador = $(New-ScheduledTaskTrigger -Daily -At '06:00'); Demora = $null
+     Descripcion = 'Pone en Jellyfin el titulo de Sonarr a los capitulos que Jellyfin no encontro. Log en C:\ProgramData\MediaStack\logs' }
 )
 
 foreach ($t in $tareas) {
   if ($t.Demora) { $t.Disparador.Delay = $t.Demora }
-  $accion = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Modo $($t.Modo)"
+  $archivo = $(if ($t.Script) { $t.Script } else { $script })
+  $argumentos = $(if ($t.Script) { $t.Argumentos } else { "-Modo $($t.Modo)" })
+  $accion = New-ScheduledTaskAction -Execute $ps -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"$archivo`" $argumentos".TrimEnd())
   $ajustes = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Minutes $t.Limite)
   Register-ScheduledTask -TaskName $t.Nombre -Action $accion -Trigger $t.Disparador -Settings $ajustes `

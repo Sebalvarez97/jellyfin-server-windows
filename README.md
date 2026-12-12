@@ -83,7 +83,7 @@ La salida queda en H.264, que reproduce cualquier tele. Sin placa NVIDIA tambié
   - Si solo hay audio original, baja subtítulos en latino; si no hay, en español, y si tampoco, en inglés.
   - Las versiones dobladas sin el audio original quedan como último recurso.
 - **Filtra lo que no sirve:** rechaza los releases con audio descriptivo (narración para personas ciegas) y los falsos, que traen un `.exe` o un comprimido con el nombre de un episodio que todavía no salió.
-- **Mantenimiento automático:** chequeo de salud al arrancar, actualizaciones semanales y reporte de espacio con candidatos a borrar (vos aprobás).
+- **Mantenimiento automático:** chequeo de salud al arrancar, actualizaciones semanales, nombres de capítulos que Jellyfin no encuentra y reporte de espacio con candidatos a borrar (vos aprobás).
 - **Las descargas nunca llenan el disco:** si quedan menos de 50 GB libres, el servidor las detiene y te avisa; cuando liberás lugar, las reanuda solo.
 - **Panel de control** siempre activo (icono en la bandeja):
   - Muestra el estado de todo en vivo.
