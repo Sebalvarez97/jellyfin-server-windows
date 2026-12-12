@@ -140,6 +140,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 |---|---|
 | Pedir algo | Seerr: `http://<IP>:5055` |
 | Ver | Jellyfin: `http://<IP>:8096`, o sus apps para tele y celular |
+| Sumar a alguien de la casa, o ver desde afuera | [`docs/CONEXION.md`](docs/CONEXION.md): usuarios, Tailscale, apps por dispositivo y qué hacer si no conecta |
 | Ver el estado de todo | Icono del panel en la bandeja, o el acceso directo "Panel del servidor de medios" (lo crea `Instalar-Panel.bat`) |
 | Entrar al panel desde afuera (opcional) | `Acceso-Remoto.bat` (clave del panel y activación) y `tailscale serve --bg --https=8443 http://127.0.0.1:8098` (solo tu tailnet; o zrok con `Tunel-zrok.ps1 -Servicio Panel -Nombre <nombre> -ConClave`). Ver "Acceso desde afuera" en `docs/ARQUITECTURA.md` |
 | Sumar algo que bajé por fuera de Seerr | Pegalo en `<Raiz>\input` (se instala con `Instalar-Ingesta.bat`; ver `docs\INGESTA.md`) |
@@ -156,6 +157,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 │                                  reorganizar, qBittorrent restringido, túneles zrok, ingesta, panel
 ├── extras\                        Tus pasos adicionales (ver extras\README.md)
 ├── docker\                        Versión Docker para Linux, mini PC o NAS (ver docker\README.md)
+├── docs\CONEXION.md               Conectarse: usuarios, Tailscale, apps, si no conecta
 ├── docs\ARQUITECTURA.md           Cómo funciona y por qué
 ├── docs\PROBLEMAS.md              Problemas conocidos y soluciones
 ├── docs\INGESTA.md                Carpeta input: sumar lo bajado por fuera de Seerr
