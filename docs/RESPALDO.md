@@ -33,7 +33,7 @@ Las películas y series no hacen falta para rearmar: con las listas, Radarr y So
 | Tipo | Para qué | Cifrado | Notas |
 |---|---|---|---|
 | `carpeta` | Otro disco de esta PC, un disco USB o una carpeta de red (`\\NAS\respaldo`) | Opcional en un disco de esta PC; obligatorio en red | Conviene **otro disco físico** que el del servidor |
-| `gdrive` | Google Drive (15 GB gratis) | Siempre | Permiso `drive.file`: rclone solo ve lo que subió él, no el resto de tu Drive |
+| `gdrive` | Google Drive (15 GB gratis) | Siempre | Permiso `drive.file`: rclone solo ve lo que subió él, no el resto de tu Drive. Conviene un [cliente propio de Google](#cliente-propio-de-google) |
 | `onedrive` | OneDrive | Siempre | |
 | `github` | Un repositorio **privado** | Siempre | Solo `configuracion` (GitHub no es para archivos grandes). Usa una deploy key que sirve solo para ese repo, y cada semana reemplaza el historial (no crece) |
 
@@ -51,12 +51,27 @@ Windows: doble clic en **`Configurar-Respaldo.bat`** (pide administrador). Tambi
 2. Pregunta el alcance, el día y la hora.
 3. Destinos: `carpeta`, `gdrive`, `onedrive` o `github`, uno por vez.
 4. **Passphrase**: la elegís vos, una sola para todos los destinos. Mínimo 12 caracteres; mejor 5 palabras al azar. **Guardala en tu gestor de contraseñas**: sin ella el respaldo no se puede abrir, y nadie la puede recuperar.
-5. Google Drive y OneDrive: se abre tu navegador e iniciás sesión vos. El script no ve tu contraseña.
+5. Google Drive y OneDrive: se abre tu navegador e iniciás sesión vos. El script no ve tu contraseña. Para Drive pregunta antes un Client ID propio (ver abajo); con Enter usa el compartido de rclone.
 6. Prueba cada destino (sube, lee y borra un archivo) y crea la tarea **Media - Respaldo**.
 
 Se puede volver a correr para cambiar el día, el alcance o los destinos: reusa la passphrase y lo que ya estaba conectado.
 
 Docker: `./respaldo.sh --configurar` (ver [`docker/README.md`](../docker/README.md)).
+
+### Cliente propio de Google
+
+rclone trae un cliente OAuth de Google que comparten todos sus usuarios. Google le limita los inicios de sesión nuevos y suele cortarlo con **`Error 403: rate_limit_exceeded`** ("Acceso bloqueado: error de autorización"). Con un cliente propio, gratis, eso no pasa y la cuota de Drive es solo tuya. Se hace una vez, en 10 minutos, con tu cuenta de Google:
+
+1. [console.cloud.google.com](https://console.cloud.google.com): proyecto nuevo, por ejemplo `MediaStack-Respaldo`.
+2. **APIs y servicios → Biblioteca → Google Drive API → Habilitar**.
+3. **Google Auth Platform → Comenzar**: nombre de la app (`MediaStack-Respaldo`), tu correo, público **Externo**.
+4. **Público → Publicar app** (`En producción`). Si queda en `Prueba`, Google vence el acceso **cada 7 días** y el respaldo deja de subir. Con `drive.file` no hace falta que Google verifique la app.
+5. **Clientes → Crear cliente → App de escritorio**. Copiá el **ID de cliente** y el **secreto** a tu gestor de contraseñas, junto a la passphrase.
+6. En `Configurar-Respaldo.bat`, al agregar `gdrive`, pegá el ID y el secreto (el secreto no se ve al pegarlo).
+
+Al autorizar, Google avisa que la app `no está verificada`: es la tuya. Entrá en **Configuración avanzada → Ir a MediaStack-Respaldo**.
+
+Para restaurar no hace falta el mismo cliente: la restauración pide permiso de **solo lectura** de todo el Drive (`drive.readonly`), así ve el respaldo aunque lo haya subido otro Client ID.
 
 ## Ver el estado y respaldar a mano
 
@@ -80,7 +95,7 @@ Docker: `./respaldo.sh --configurar` (ver [`docker/README.md`](../docker/README.
 
 Windows: doble clic en **`Restaurar-Media.bat`** (pide administrador). En una PC nueva, el instalador lo ofrece en la fase `Restaurar`.
 
-1. **De dónde:** un destino ya configurado en esta PC, o uno nuevo (Google Drive, OneDrive o carpeta): iniciás sesión vos en el navegador y escribís la passphrase. Esa conexión temporal se borra al terminar.
+1. **De dónde:** un destino ya configurado en esta PC, o uno nuevo (Google Drive, OneDrive o carpeta): iniciás sesión vos en el navegador y escribís la passphrase. Esa conexión temporal se borra al terminar. En Drive pide solo lectura (`drive.readonly`) y acepta un Client ID propio.
 2. Baja la última fecha (o `-Fecha aaaa-mm-dd`), la descifra y verifica que coincida.
 3. Pide confirmación y restaura cada app con la app detenida:
 

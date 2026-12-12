@@ -181,6 +181,18 @@ foreach ($d in $destinos) {
         if ($d.Tipo -eq 'gdrive') { Write-Host '  Permiso pedido: drive.file (rclone solo ve lo que el mismo crea, no el resto de tu Drive).' }
         $tipoRc = $(if ($d.Tipo -eq 'gdrive') { 'drive' } else { 'onedrive' })
         $extra = $(if ($d.Tipo -eq 'gdrive') { @('scope=drive.file') } else { @() })
+        if ($d.Tipo -eq 'gdrive') {
+          # El cliente OAuth que trae rclone lo comparten todos sus usuarios y Google suele cortarlo
+          # (403 rate_limit_exceeded). Con uno propio no pasa: ver docs\RESPALDO.md, "Cliente propio de Google".
+          Write-Host '  Recomendado: tu propio Client ID de Google (docs\RESPALDO.md, "Cliente propio de Google").'
+          Write-Host '  El de rclone es compartido y Google suele bloquearlo con "rate_limit_exceeded".'
+          do { $cid = Preguntar 'Client ID (Enter = el compartido de rclone)' '' } while ($cid -and $cid -notmatch '^[\w-]+\.apps\.googleusercontent\.com$')
+          if ($cid) {
+            do { $sec = Get-Plano (Read-Host '  Client secret' -AsSecureString) } while (-not $sec.Trim())
+            $extra += @("client_id=$cid", "client_secret=$($sec.Trim())")
+            $sec = $null
+          }
+        }
         # La salida (con el token) no se muestra; los avisos de rclone (el enlace, si el navegador no abre) si
         $r = Invoke-Rclone -Argumentos (@('config', 'create', $base, $tipoRc) + $extra) -Interactivo -CapturarSalida -ClaveConf $claveConf
         if ($r.Codigo -ne 0 -or (Get-Remotos) -notcontains $base) { throw "No se pudo autorizar $($d.Nombre)" }

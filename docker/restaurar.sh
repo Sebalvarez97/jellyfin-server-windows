@@ -57,15 +57,25 @@ if [[ -z "$CARPETA" ]]; then
     case "$tipo" in
       gdrive)
         ruta=$(preguntar 'Carpeta en Google Drive' MediaStack-Respaldo)
+        # Solo lectura de todo el Drive: con drive.file solo se ve lo que subio el mismo Client ID
+        echo '  Si Google bloquea el acceso con "rate_limit_exceeded", usa tu propio Client ID (docs/RESPALDO.md).'
+        cid=''; sec=''
+        while :; do
+          cid=$(preguntar 'Client ID propio (Enter = el compartido de rclone)' '')
+          [[ -z "$cid" || "$cid" =~ ^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$ ]] && break
+        done
+        if [[ -n "$cid" ]]; then
+          while [[ -z "$sec" ]]; do read -r -s -p '  Client secret: ' sec; echo; done
+          json="{\"scope\":\"drive.readonly\",\"client_id\":\"$cid\",\"client_secret\":\"$sec\"}"
+        else json='{"scope":"drive.readonly"}'; fi
         echo '  En una PC con navegador y rclone (https://rclone.org/downloads/) corre:'
-        echo '      rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"'
+        echo "      rclone authorize \"drive\" \"$(printf '%s' "$json" | base64 | tr -d '\n')\""
         echo '  Inicia sesion vos con la cuenta del respaldo, copia el bloque {...} que muestra y pegalo aca (no se ve).'
-        echo '  Ojo: con permiso drive.file rclone solo ve lo que subio el mismo programa; si no aparece nada, usa'
-        echo '  rclone authorize "drive" (sin el segundo dato: acceso completo, solo para esta restauracion).'
         read -r -s -p '  Token: ' tok; echo
-        MS_TOKEN="$tok" docker run --rm --user "${PUID:-1000}:${PGID:-1000}" -e MS_TOKEN -v "$RESP:/respaldo" --entrypoint sh "$IMG_RCLONE" -c \
-          "rclone --config '$CONF' config create base drive token=\"\$MS_TOKEN\" config_change_team_drive=false --non-interactive >/dev/null"
-        tok=; base="base:$ruta" ;;
+        MS_TOKEN="$tok" MS_CID="$cid" MS_SEC="$sec" docker run --rm --user "${PUID:-1000}:${PGID:-1000}" -e MS_TOKEN -e MS_CID -e MS_SEC \
+          -v "$RESP:/respaldo" --entrypoint sh "$IMG_RCLONE" -c \
+          "rclone --config '$CONF' config create base drive scope=drive.readonly client_id=\"\$MS_CID\" client_secret=\"\$MS_SEC\" token=\"\$MS_TOKEN\" config_change_team_drive=false --non-interactive >/dev/null"
+        tok=; sec=; base="base:$ruta" ;;
       onedrive)
         ruta=$(preguntar 'Carpeta en OneDrive' MediaStack-Respaldo)
         echo '  rclone hace sus preguntas: en "Use web browser" contesta n y segui las de "rclone authorize" en una PC con navegador.'

@@ -61,17 +61,28 @@ rclone_() {
 # Google Drive / OneDrive sin navegador en este equipo: el usuario corre "rclone authorize" en una PC con navegador,
 # inicia sesion el y pega aca el resultado. El token entra por el entorno, no por la linea de comandos ni la pantalla.
 conectar_nube() { # conectar_nube <remoto> gdrive|onedrive
-  local tok
+  local tok cid='' sec='' json
   if [[ $2 == gdrive ]]; then
+    # El cliente OAuth que trae rclone lo comparten todos sus usuarios y Google suele cortarlo (403
+    # rate_limit_exceeded). Con uno propio no pasa: ver docs/RESPALDO.md, "Cliente propio de Google".
+    echo '  Recomendado: tu propio Client ID de Google (docs/RESPALDO.md, "Cliente propio de Google").'
+    while :; do
+      cid=$(preguntar 'Client ID (Enter = el compartido de rclone)' '')
+      [[ -z "$cid" || "$cid" =~ ^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$ ]] && break
+    done
+    if [[ -n "$cid" ]]; then
+      while [[ -z "$sec" ]]; do read -r -s -p '  Client secret: ' sec; echo; done
+      json="{\"scope\":\"drive.file\",\"client_id\":\"$cid\",\"client_secret\":\"$sec\"}"
+    else json='{"scope":"drive.file"}'; fi
     echo '  En una PC con navegador y rclone (https://rclone.org/downloads/) corre:'
-    echo '      rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"'
+    echo "      rclone authorize \"drive\" \"$(printf '%s' "$json" | base64 | tr -d '\n')\""
     echo '  Inicia sesion vos en el navegador. Despues copia el bloque {...} que muestra y pegalo aca (no se ve al pegar).'
     read -r -s -p '  Token: ' tok; echo
     [[ "$tok" == \{*\} ]] || { aviso 'Eso no parece el token (empieza con { y termina con })'; return 1; }
-    MS_TOKEN="$tok" RCLONE_CONFIG_PASS="$(cat "$CLAVE")" docker run --rm --user "${PUID:-1000}:${PGID:-1000}" -e RCLONE_CONFIG_PASS -e MS_TOKEN \
-      -v "$RESP:/respaldo" --entrypoint sh "$IMG_RCLONE" -c \
-      "rclone --config /respaldo/rclone.conf config create '$1' drive scope=drive.file token=\"\$MS_TOKEN\" config_change_team_drive=false --non-interactive >/dev/null"
-    tok=
+    MS_TOKEN="$tok" MS_CID="$cid" MS_SEC="$sec" RCLONE_CONFIG_PASS="$(cat "$CLAVE")" docker run --rm --user "${PUID:-1000}:${PGID:-1000}" \
+      -e RCLONE_CONFIG_PASS -e MS_TOKEN -e MS_CID -e MS_SEC -v "$RESP:/respaldo" --entrypoint sh "$IMG_RCLONE" -c \
+      "rclone --config /respaldo/rclone.conf config create '$1' drive scope=drive.file client_id=\"\$MS_CID\" client_secret=\"\$MS_SEC\" token=\"\$MS_TOKEN\" config_change_team_drive=false --non-interactive >/dev/null"
+    tok=; sec=
   else
     echo '  OneDrive: rclone hace sus preguntas (cuenta personal, la unidad). En "Use web browser" contesta n y segui'
     echo '  las instrucciones de "rclone authorize" en una PC con navegador. Al final no compartas lo que muestra.'
@@ -91,7 +102,7 @@ Esta carpeta NO tiene claves: para abrirlo hace falta la cuenta donde esta y la 
 
 Recuperar: clonar https://github.com/Sebalvarez97/jellyfin-server-windows
   Linux/Docker: ./instalar.sh y despues ./restaurar.sh      Windows: Instalar.bat y despues Restaurar-Media.bat
-Solo con rclone: remoto "base" (drive, onedrive o local) y arriba un remoto crypt con
+Solo con rclone: remoto "base" (drive con scope drive.readonly, onedrive o local) y arriba un remoto crypt con
   remote = base:<carpeta>/cifrado, filename_encryption = standard, directory_name_encryption = true,
   password = la passphrase, password2 = vacio.   rclone lsd respaldo:   rclone copy respaldo:aaaa-mm-dd ./restaurar
 EOF

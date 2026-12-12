@@ -232,6 +232,7 @@ Como recuperar desde cualquier PC:
 
   B) Solo con rclone (https://rclone.org):
      rclone config    -> nuevo remoto "base" del tipo de esta cuenta (drive, onedrive o local)
+                         en drive: scope drive.readonly (drive.file solo ve lo subido con el mismo Client ID)
      rclone config    -> nuevo remoto "respaldo", tipo crypt:
                            remote = base:$(if ($d.Tipo -in 'gdrive','onedrive') { "$($d.Ruta)/cifrado" } else { 'cifrado' })
                            filename_encryption = standard, directory_name_encryption = true

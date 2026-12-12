@@ -122,7 +122,19 @@ function Get-RespaldoRemoto {
     else {
       $ruta = Preguntar "Carpeta en $(if ($tipo -eq 'gdrive') { 'Google Drive' } else { 'OneDrive' })" 'MediaStack-Respaldo'
       Write-Host '  Se abre el navegador: inicia sesion vos y autoriza a rclone.' -ForegroundColor Yellow
-      $extra = $(if ($tipo -eq 'gdrive') { @('scope=drive.file') } else { @() })
+      # Drive: solo lectura de todo el Drive. Con drive.file solo se ve lo que subio el mismo Client ID, y en una PC
+      # nueva puede no ser el mismo; para bajar alcanza con leer.
+      $extra = @()
+      if ($tipo -eq 'gdrive') {
+        $extra = @('scope=drive.readonly')
+        Write-Host '  Si Google bloquea el acceso con "rate_limit_exceeded", usa tu propio Client ID (docs\RESPALDO.md).'
+        do { $cid = Preguntar 'Client ID propio (Enter = el compartido de rclone)' '' } while ($cid -and $cid -notmatch '^[\w-]+\.apps\.googleusercontent\.com$')
+        if ($cid) {
+          do { $sec = Get-Plano (Read-Host '  Client secret' -AsSecureString) } while (-not $sec.Trim())
+          $extra += @("client_id=$cid", "client_secret=$($sec.Trim())")
+          $sec = $null
+        }
+      }
       $r = Invoke-Rclone -Argumentos (@('config', 'create', 'origen', $(if ($tipo -eq 'gdrive') { 'drive' } else { 'onedrive' })) + $extra) -Interactivo -CapturarSalida -Conf $conf -ClaveConf $clave
       if ($r.Codigo -ne 0) { throw 'No se pudo autorizar la cuenta' }
       $cifrado = $true; $base = "origen:$ruta/cifrado"
