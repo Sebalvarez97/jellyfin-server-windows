@@ -115,11 +115,20 @@ El token solo se usa la primera vez: después el entorno queda en `config/zrok/`
 
 ## Respaldo y mudanza
 
-Todo el servidor es `docker/` (`compose.yaml` y `.env`) más `config/` y la carpeta de datos. Para mudarlo a otro equipo: apagá con `docker compose down`, copiá esas tres cosas y corré `./instalar.sh` en el equipo nuevo.
+Mismo respaldo que la versión de Windows y mismo formato: un respaldo de un lado se restaura del otro.
 
-### Desde una instalación de Windows
+```bash
+./respaldo.sh --configurar   # alcance, destinos (carpeta, Google Drive, OneDrive), passphrase y timer semanal
+./respaldo.sh                # respaldar ahora (lo corre el timer de systemd "mediastack-respaldo")
+./restaurar.sh               # bajar el último respaldo y restaurar cada app
+./restaurar.sh --nuevo       # desde otro equipo: pide destino, cuenta y passphrase, y no deja nada guardado
+```
 
-La biblioteca se copia tal cual: `Movies`, `Shows` y `Descargas` usan los mismos nombres. Para la configuración hay dos caminos:
+- **Qué guarda:** `RESPALDO_ALCANCE` en `.env`: `configuracion` (listas, lo visto, pedidos, claves, `.env`), `datos` (+ metadata de Jellyfin) o `todo` (+ la biblioteca como espejo).
+- **Cifrado:** rclone crypt con tu passphrase (guardala en tu gestor de contraseñas). La configuración de rclone (tokens de Drive, la passphrase ofuscada) queda cifrada en `config/respaldo/rclone.conf`; su clave, en `config/respaldo/.clave-config`, que solo puede leer tu usuario.
+- **Google Drive y OneDrive sin navegador en el servidor:** corrés `rclone authorize ...` en una PC con navegador, iniciás sesión vos y pegás el resultado.
+- **Restaurar** deja las bases, claves, usuarios, lo visto y pedidos del respaldo; la red, los puertos y las carpetas quedan los de este equipo. Reescribe las rutas de Windows (`D:\JellyFin\Movies` → `/data/Movies`) también dentro de la base de Jellyfin.
+- La biblioteca se copia aparte (no está en el respaldo salvo con `todo`): `Movies`, `Shows` y `Descargas` usan los mismos nombres en Windows y en Docker.
 
-- **Empezar limpio (recomendado):** `./instalar.sh` deja todo configurado, y Radarr y Sonarr reconocen la biblioteca existente al importarla (*Library Import*). Se pierden el historial de descargas, los pedidos de Seerr y lo visto en Jellyfin.
-- **Llevar las bases de datos:** con el backup integrado de Radarr, Sonarr y Prowlarr (*System → Backup*) y cambiando las rutas `D:\JellyFin\...` por `/data/...`. Jellyfin guarda las rutas en su base de datos, así que su historial necesita una migración aparte.
+Detalle, seguridad y recuperación solo con rclone: [`docs/RESPALDO.md`](../docs/RESPALDO.md).
+
