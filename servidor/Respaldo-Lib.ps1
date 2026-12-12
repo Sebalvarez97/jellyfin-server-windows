@@ -92,6 +92,51 @@ function Get-Rclone {
   $null
 }
 
+# Deja un rclone en un lugar valido para Get-Rclone. Primero winget para toda la maquina; si no lo instala (pasa
+# cuando ya hay uno instalado solo para el usuario), baja el zip oficial de downloads.rclone.org, verifica el
+# SHA-256 contra SHA256SUMS y copia rclone.exe a respaldo\bin (solo SYSTEM y Administradores). Pide administrador.
+$script:VersionRclone = '1.76.0'
+function Install-Rclone {
+  $r = Get-Rclone
+  if ($r) { return $r }
+  $w = Get-Command winget.exe -ErrorAction SilentlyContinue
+  if ($w) {
+    Write-Host '  Instalando rclone con winget (para toda la maquina)...'
+    $o = @(& $w.Source install --id Rclone.Rclone --exact --scope machine --silent --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1)
+    $r = Get-Rclone
+    if ($r) { return $r }
+    $ult = @($o | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' }) | Select-Object -Last 1
+    Write-Host "  winget no lo dejo para toda la maquina: $ult" -ForegroundColor Yellow
+  }
+  $v = $script:VersionRclone
+  $nombre = "rclone-v$v-windows-amd64.zip"
+  $base = "https://downloads.rclone.org/v$v"
+  Write-Host "  Bajando $nombre de downloads.rclone.org..."
+  Initialize-DirRespaldo
+  $tmp = Join-Path $script:DirRespaldo 'bin-bajando'
+  if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $sums = (Invoke-WebRequest "$base/SHA256SUMS" -UseBasicParsing).Content
+    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+    $m = [regex]::Match($sums, '(?im)^([0-9a-f]{64})\s+' + [regex]::Escape($nombre) + '\s*$')
+    if (-not $m.Success) { throw "SHA256SUMS no tiene el hash de $nombre" }
+    $zip = Join-Path $tmp $nombre
+    Invoke-WebRequest "$base/$nombre" -OutFile $zip -UseBasicParsing
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $m.Groups[1].Value.ToUpperInvariant()) { throw "El hash de $nombre no coincide con SHA256SUMS" }
+    Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x') -Force
+    $exe = Get-ChildItem -Path (Join-Path $tmp 'x') -Recurse -Filter rclone.exe | Select-Object -First 1
+    if (-not $exe) { throw "$nombre no trae rclone.exe" }
+    $bin = Join-Path $script:DirRespaldo 'bin'
+    if (-not (Test-Path -LiteralPath $bin)) { New-Item -ItemType Directory -Path $bin | Out-Null }
+    Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $bin 'rclone.exe') -Force
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+  $r = Get-Rclone
+  if (-not $r) { throw 'No se pudo instalar rclone' }
+  $r
+}
+
 function Protect-Dpapi([string]$t) {
   [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($t), $script:EntropiaDpapi, 'LocalMachine'))
 }

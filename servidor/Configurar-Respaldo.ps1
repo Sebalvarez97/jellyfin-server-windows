@@ -51,12 +51,7 @@ Write-Host '  Respaldo del servidor de medios - configuracion' -ForegroundColor 
 
 # --- 1. rclone para toda la maquina ---
 Titulo 'rclone'
-if (-not (Get-Rclone)) {
-  Write-Host '  Instalando rclone con winget (para toda la maquina)...'
-  winget install --id Rclone.Rclone --exact --scope machine --silent --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
-  if (-not (Get-Rclone)) { throw 'No se pudo instalar rclone para toda la maquina. Instalalo a mano: winget install Rclone.Rclone --scope machine' }
-}
-Bien "rclone: $(Get-Rclone)"
+Bien "rclone: $(Install-Rclone)"
 Initialize-DirRespaldo
 
 # Configuracion de rclone cifrada con una clave aleatoria guardada con DPAPI de esta maquina

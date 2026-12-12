@@ -47,7 +47,7 @@ Con alcance `datos`, ~0,4 GB por semana × 6 copias ≈ 2,5 GB de los 15 GB grat
 
 Windows: doble clic en **`Configurar-Respaldo.bat`** (pide administrador). También lo ofrece el instalador (fase `Respaldo`).
 
-1. Instala [rclone](https://rclone.org) para todo el equipo (winget).
+1. Instala [rclone](https://rclone.org) para todo el equipo con winget. Si winget no puede (por ejemplo, porque ya hay un rclone instalado solo para tu usuario), baja el zip oficial de downloads.rclone.org, verifica su SHA-256 y lo deja en `C:\ProgramData\MediaStack\respaldo\bin`. Un rclone dentro de un perfil de usuario no se usa: la tarea corre como SYSTEM.
 2. Pregunta el alcance, el día y la hora.
 3. Destinos: `carpeta`, `gdrive`, `onedrive` o `github`, uno por vez.
 4. **Passphrase**: la elegís vos, una sola para todos los destinos. Mínimo 12 caracteres; mejor 5 palabras al azar. **Guardala en tu gestor de contraseñas**: sin ella el respaldo no se puede abrir, y nadie la puede recuperar.

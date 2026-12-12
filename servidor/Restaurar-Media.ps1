@@ -105,11 +105,7 @@ function Get-RespaldoRemoto {
   if (-not $remoto) {
     # PC nueva: configuracion de rclone temporal, cifrada con una clave al azar que no se guarda
     Titulo 'Conectar con el respaldo'
-    if (-not (Get-Rclone)) {
-      Write-Host '  Instalando rclone (winget, para toda la maquina)...'
-      winget install --id Rclone.Rclone --exact --scope machine --silent --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
-      if (-not (Get-Rclone)) { throw 'No se pudo instalar rclone' }
-    }
+    $null = Install-Rclone
     $temporal = $true
     $conf = Join-Path $Bajar 'rclone-temporal.conf'
     $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes); $clave = [Convert]::ToBase64String($bytes)
