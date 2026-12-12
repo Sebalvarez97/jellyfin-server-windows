@@ -114,6 +114,24 @@ Para eso está zrok **a demanda**: en el panel, fila "Túnel Jellyfin" → **Pre
 2. **Jellyfin**: en la app, *Agregar servidor*, poné la dirección de la tabla de arriba y entrá con tu usuario.
 3. **Seerr** (para pedir): abrilo en el navegador con tu usuario de Jellyfin. En el celular podés agregarlo a la pantalla de inicio (iPhone: Compartir → *Agregar a inicio*; Android: ⋮ → *Agregar a la pantalla principal*).
 
+### Una tele para varias personas
+
+Jellyfin guarda lo visto y el minuto **de cada usuario**. Para que cada uno siga su serie, la tele tiene que estar con el usuario de quien está mirando. Las apps de Samsung y LG guardan un solo usuario a la vez. La de Android TV puede guardar varios, y se cambia desde el ícono de usuario.
+
+Para cambiar de usuario sin escribir la contraseña con el control remoto, usá **Quick Connect** (viene activado: Panel de control → General → *Habilitar Quick Connect*):
+
+```
+ TELE                                         CELULAR de quien va a ver
+ 1. Ícono de usuario → Cerrar sesión
+ 2. En el login: "Quick Connect"
+    muestra un código de 6 números ────────► 3. App de Jellyfin → tu perfil → Quick Connect
+                                                → escribís el código → Autorizar
+ 4. La tele entra con tu usuario: "Continuar viendo" muestra tu capítulo y tu minuto
+```
+
+- La tele **queda con el último usuario**, aunque la apagues: el código solo hace falta cuando cambia quién mira.
+- No conviene sacarles la contraseña a los usuarios para entrar con un toque: si alguna vez prendés zrok, Jellyfin queda en internet.
+
 ### Que Tailscale no se corte
 
 - **iPhone**: app de Tailscale → **Settings** → activá **VPN On Demand**.
