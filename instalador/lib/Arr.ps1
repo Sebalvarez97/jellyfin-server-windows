@@ -102,6 +102,9 @@ function Set-CustomFormatsArr([string]$app) {
     'Falso o ejecutable'      = @((New-Spec $esq 'ReleaseTitleSpecification' 'Archivo comprimido o ejecutable en el titulo' $script:RegexFalso $true))
   }
   if ($app -eq 'radarr') { $defs['4K'] = @((New-Spec $esq 'ResolutionSpecification' 'Resolucion 2160p' 2160 $true)) }
+  # Anime: las versiones de Crunchyroll traen subtitulos latino y espanol adentro; las de Netflix "Multi-Subs"
+  # (region Asia) no. Con +300 Sonarr las prefiere y cambia las otras cuando aparecen.
+  if ($app -eq 'sonarr') { $defs['Crunchyroll (anime)'] = @((New-Spec $esq 'ReleaseTitleSpecification' 'CR o Crunchyroll en el titulo' '\b(CR|Crunchyroll)\b' $true)) }
   $existentes = @(Arr $app GET 'customformat')
   foreach ($nombre in $defs.Keys) {
     $e = $existentes | Where-Object { $_.name -eq $nombre } | Select-Object -First 1
@@ -129,7 +132,7 @@ function Set-PerfilesArr([string]$app) {
   $cfs = @(Arr $app GET 'customformat')
   # minFormatScore -1000: "Audio descriptiva" (-5000) y "Falso o ejecutable" (-10000) quedan siempre rechazados
   $puntos = @{ 'Multi-audio con espanol' = 150; 'Original + espanol' = 150; 'Latino' = 100; 'Doblada sin original' = -300; '4K' = 0
-    'Audio descriptiva' = -5000; 'Falso o ejecutable' = -10000 }
+    'Audio descriptiva' = -5000; 'Falso o ejecutable' = -10000; 'Crunchyroll (anime)' = 300 }
   $perfiles = @(Arr $app GET 'qualityprofile')
 
   # Radarr: perfil "Mejor disponible" (1080p y 4K en un solo grupo; el 4K suma poco)
@@ -158,7 +161,9 @@ function Set-PerfilesArr([string]$app) {
     # Ya agrupado = lo unico permitido es un grupo (sin calidades sueltas permitidas)
     $agrupado = @($p.items | Where-Object { $_.allowed -and -not $_.quality }).Count -eq 1 -and -not @($p.items | Where-Object { $_.allowed -and $_.quality }).Count
     if ($grupo -and -not $agrupado) { $p = Set-GrupoCalidad $p @($grupo[0]) $grupo[1] $grupo[2] }
-    if ($p.name -in 'HD-1080p', 'Ultra-HD', 'Mejor disponible') { $p.upgradeAllowed = $true; $p.cutoffFormatScore = 250; $p.minUpgradeFormatScore = 100 }
+    # Tope 400 = original + latino (Multi 150 + Original 150 + Latino 100): un dual con castellano (300) sigue esperando
+    # uno con latino. Solo mejora cuando aparece una version nueva (RSS); no sale a buscar en toda la biblioteca.
+    if ($p.name -in 'HD-1080p', 'Ultra-HD', 'Mejor disponible') { $p.upgradeAllowed = $true; $p.cutoffFormatScore = 400; $p.minUpgradeFormatScore = 100 }
     if (($p | ConvertTo-Json -Depth 30) -eq $antes) { Ok "${app}: perfil '$($p.name)'"; continue }
     Invoke-Cambio "${app}: perfil '$($p.name)' (puntajes de idioma y calidades)" { $null = Arr $app PUT "qualityprofile/$($p.id)" $p; Ok "${app}: perfil '$($p.name)'" }
   }

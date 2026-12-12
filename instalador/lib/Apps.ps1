@@ -154,9 +154,10 @@ function Set-Bazarr($cfg) {
   if ($s.general.use_radarr -and $s.general.use_sonarr -and $s.general.ip -eq '127.0.0.1') { Ok 'Bazarr ya configurado'; return }
   # Latino primero; si no hay, espanol de Espana; si tampoco, ingles. Cutoff en latino: cuando aparece, reemplaza a los otros.
   # audio_exclude: no baja subtitulos en espanol si el audio ya es espanol (el ingles si, por si se quiere ver en original)
+  # hi Excluded: en espanol nunca baja subtitulos para sordos ([musica], (risas)); en ingles acepta los dos (y remove_HI los limpia)
   $perfil = ConvertTo-Json -Depth 5 -Compress @(@{ profileId = 1; name = 'Latino (respaldo espanol e ingles)'; cutoff = 1; originalFormat = $null; tag = $null; mustContain = @(); mustNotContain = @()
-      items = @(@{ id = 1; language = 'ea'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'False'; forced = 'False' },
-        @{ id = 3; language = 'es'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'False'; forced = 'False' },
+      items = @(@{ id = 1; language = 'ea'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'Excluded'; forced = 'False' },
+        @{ id = 3; language = 'es'; audio_exclude = 'True'; audio_only_include = 'False'; hi = 'Excluded'; forced = 'False' },
         @{ id = 2; language = 'en'; audio_exclude = 'False'; audio_only_include = 'False'; hi = 'False'; forced = 'False' }) })
   # Cada par va en su propio @(): un form de un solo par se aplana en PowerShell
   $null = Invoke-Bazarr POST 'system/settings' @(
@@ -169,7 +170,12 @@ function Set-Bazarr($cfg) {
     @('settings-general-movie_default_enabled', 'true'), @('settings-general-movie_default_profile', '1'),
     @('settings-general-enabled_providers', 'embeddedsubtitles'), @('settings-general-enabled_providers', 'subtis'), @('settings-general-enabled_providers', 'yifysubtitles'),
     # .sdh en vez de .hi: Jellyfin lee ".hi" como el codigo de idioma hindi
-    @('settings-general-hi_extension', 'sdh'), @('settings-general-ip', '127.0.0.1'))
+    @('settings-general-hi_extension', 'sdh'), @('settings-general-ip', '127.0.0.1'),
+    # Calidad: saca las marcas para sordos que se cuelen, sincroniza cada subtitulo con el audio (ffsubsync), descarta
+    # traducciones automaticas y por IA, y durante 30 dias cambia un subtitulo por uno mejor (series semanales)
+    @('subzero-remove_HI', 'true'), @('settings-subsync-use_subsync', 'true'),
+    @('settings-opensubtitlescom-include_ai_translated', 'false'), @('settings-opensubtitlescom-include_machine_translated', 'false'),
+    @('settings-general-upgrade_subs', 'true'), @('settings-general-days_to_upgrade_subs', '30'))
   try { $null = Invoke-Bazarr POST 'system?action=restart' } catch { }
   Ok 'Bazarr: Radarr y Sonarr conectados, perfil latino > espanol > ingles por defecto, solo en 127.0.0.1'
   Add-Pendiente "Bazarr: cargar tu cuenta de OpenSubtitles.com en http://127.0.0.1:$($cfg.Puertos.Bazarr) > Settings > Providers"
