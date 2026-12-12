@@ -53,7 +53,7 @@ RE_AUDIO_DESCRIPTIVO = r'\bAudio[ ._-]?Descri(ption|ptive)\b|\bDescriptive[ ._-]
 RE_FALSO = r'SelfExtract|Self[ ._-]?Extract|\.(zip|rar|7z|exe|scr|lnk|bat|cmd|msi|iso)\s*$|\bPassword(ed)?\b'
 # Idioma antes que resolucion. minFormatScore -1000: lo de -5000 y -10000 queda siempre rechazado
 PUNTOS = {'Multi-audio con espanol': 150, 'Original + espanol': 150, 'Latino': 100, 'Doblada sin original': -300,
-          '4K': 0, 'Audio descriptiva': -5000, 'Falso o ejecutable': -10000}
+          '4K': 0, 'Audio descriptiva': -5000, 'Falso o ejecutable': -10000, 'Crunchyroll (anime)': 300}
 
 pendientes = []
 
@@ -321,6 +321,9 @@ def custom_formats(app):
     }
     if app == 'radarr':
         defs['4K'] = [spec(esq, 'ResolutionSpecification', 'Resolucion 2160p', 2160, True)]
+    # Anime: las versiones de Crunchyroll traen subtitulos latino y espanol adentro; las de Netflix "Multi-Subs" (Asia) no
+    if app == 'sonarr':
+        defs['Crunchyroll (anime)'] = [spec(esq, 'ReleaseTitleSpecification', 'CR o Crunchyroll en el titulo', r'\b(CR|Crunchyroll)\b', True)]
     existentes = {c['name']: c for c in a('GET', 'customformat')}
     for nombre, specs in defs.items():
         e = existentes.get(nombre)
@@ -377,7 +380,8 @@ def perfiles(app):
         if p['name'] in grupos and not agrupado:
             p = agrupar(p, *grupos[p['name']])
         if p['name'] in ('HD-1080p', 'Ultra-HD', 'Mejor disponible'):
-            p.update({'upgradeAllowed': True, 'cutoffFormatScore': 250, 'minUpgradeFormatScore': 100})
+            # Tope 400 = original + latino (150 + 150 + 100): un dual con castellano (300) sigue esperando uno con latino
+            p.update({'upgradeAllowed': True, 'cutoffFormatScore': 400, 'minUpgradeFormatScore': 100})
         if json.dumps(p, sort_keys=True) == antes:
             ok(f"{app}: perfil '{p['name']}'")
             continue
@@ -432,8 +436,9 @@ def configurar_bazarr():
     # audio_exclude: no baja subtitulos en espanol si el audio ya es espanol
     perfil = [{'profileId': 1, 'name': 'Latino (respaldo espanol e ingles)', 'cutoff': 1, 'originalFormat': None, 'tag': None,
                'mustContain': [], 'mustNotContain': [],
-               'items': [{'id': 1, 'language': 'ea', 'audio_exclude': 'True', 'audio_only_include': 'False', 'hi': 'False', 'forced': 'False'},
-                         {'id': 3, 'language': 'es', 'audio_exclude': 'True', 'audio_only_include': 'False', 'hi': 'False', 'forced': 'False'},
+               # hi Excluded: en espanol nunca subtitulos para sordos; en ingles acepta los dos (remove_HI los limpia)
+               'items': [{'id': 1, 'language': 'ea', 'audio_exclude': 'True', 'audio_only_include': 'False', 'hi': 'Excluded', 'forced': 'False'},
+                         {'id': 3, 'language': 'es', 'audio_exclude': 'True', 'audio_only_include': 'False', 'hi': 'Excluded', 'forced': 'False'},
                          {'id': 2, 'language': 'en', 'audio_exclude': 'False', 'audio_only_include': 'False', 'hi': 'False', 'forced': 'False'}]}]
     # Las listas van como pares repetidos (un JSON en languages-enabled los deshabilita a todos)
     form = [('settings-general-use_radarr', 'true'), ('settings-general-use_sonarr', 'true'),
@@ -447,6 +452,11 @@ def configurar_bazarr():
             ('settings-general-enabled_providers', 'yifysubtitles'),
             # .sdh en vez de .hi: Jellyfin lee ".hi" como el codigo de idioma hindi
             ('settings-general-hi_extension', 'sdh'),
+            # Calidad: limpia marcas para sordos, sincroniza con el audio (ffsubsync), sin traducciones automaticas ni por IA,
+            # y durante 30 dias cambia un subtitulo por uno mejor (series semanales)
+            ('subzero-remove_HI', 'true'), ('settings-subsync-use_subsync', 'true'),
+            ('settings-opensubtitlescom-include_ai_translated', 'false'), ('settings-opensubtitlescom-include_machine_translated', 'false'),
+            ('settings-general-upgrade_subs', 'true'), ('settings-general-days_to_upgrade_subs', '30'),
             ('settings-auth-type', 'form'), ('settings-auth-username', USUARIO), ('settings-auth-password', CLAVE)]
 
     def aplicar():
