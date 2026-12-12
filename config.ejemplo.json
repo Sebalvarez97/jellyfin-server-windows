@@ -20,8 +20,13 @@
     "UmbralPct": 80
   },
   "Respaldo": {
-    "Carpeta": "F:\\Respaldo-MediaStack",
-    "Semanas": 8
+    "Alcance": "datos",
+    "Dia": "domingo",
+    "Hora": "04:30",
+    "Destinos": [
+      { "Nombre": "disco", "Tipo": "carpeta", "Ruta": "F:\\Respaldo-MediaStack", "Copias": 8, "Cifrar": false },
+      { "Nombre": "gdrive", "Tipo": "gdrive", "Ruta": "MediaStack-Respaldo", "Copias": 6 }
+    ]
   },
   "Espacio": {
     "PausarGB": 50,

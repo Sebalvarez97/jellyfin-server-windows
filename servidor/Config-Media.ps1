@@ -19,9 +19,12 @@ $Predeterminado = [ordered]@{
   Seerr            = [ordered]@{ Imagen = 'ghcr.io/seerr-team/seerr:latest'; Contenedor = 'seerr'; Volumen = 'seerr-config' }
   Zrok             = [ordered]@{ Habilitado = $false; Exe = ''; Entorno = ''; NombreJellyfin = ''; NombreSeerr = ''; NombrePanel = '' }
   Reporte          = [ordered]@{ DiasVisto = 60; UmbralPct = 80 }
-  # Respaldo semanal del estado (Respaldo-Media.ps1, lo corre "Media - Mantenimiento"): Carpeta vacia = no se hace.
-  # Conviene otro disco fisico que el del servidor. Guarda las ultimas Semanas copias.
-  Respaldo         = [ordered]@{ Carpeta = ''; Semanas = 8 }
+  # Respaldo semanal (Respaldo-Media.ps1, tarea "Media - Respaldo"; lo arma Configurar-Respaldo.bat).
+  # Alcance: configuracion | datos (+ metadata de Jellyfin) | todo (+ peliculas y series). Dia y Hora de la tarea.
+  # Destinos: [{ Nombre, Tipo = carpeta|gdrive|onedrive|github, Ruta, Copias, Cifrar (solo carpeta local),
+  # Repositorio (github) }]. Fuera de esta PC siempre va cifrado. Las claves NO van aca: estan en
+  # C:\ProgramData\MediaStack\respaldo (rclone.conf cifrado + DPAPI). Formato anterior: Carpeta + Semanas.
+  Respaldo         = [ordered]@{ Alcance = 'configuracion'; Dia = 'domingo'; Hora = '04:30'; Destinos = @(); Carpeta = ''; Semanas = 8 }
   # Guardian de espacio (Espacio-Libre.ps1): bajo PausarGB libres detiene las descargas sin terminar; con ReanudarGB
   # libres reanuda las que detuvo. Revisa cada Segundos.
   Espacio          = [ordered]@{ PausarGB = 50; ReanudarGB = 60; Segundos = 60 }

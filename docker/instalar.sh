@@ -10,6 +10,7 @@
 #  2. Crea las carpetas y prueba que los hardlinks anden entre descargas y biblioteca
 #  3. Levanta los contenedores y configura todo por API (configurador/configurar.py)
 #  4. Te guia con lo que es tuyo: asistentes de Jellyfin y Seerr, indexadores, cuenta de subtitulos
+#  5. Ofrece el respaldo semanal cifrado (respaldo.sh); para traer uno de otro equipo: restaurar.sh
 # La clave de administracion se pide en cada corrida y NO se guarda en ningun archivo.
 set -o errexit -o nounset -o pipefail
 cd "$(dirname "$0")"
@@ -161,6 +162,18 @@ config seerr
 if [[ -n "${ZROK_NOMBRE_JELLYFIN:-}${ZROK_NOMBRE_SEERR:-}" ]]; then
   paso 'Acceso desde afuera (zrok)'
   [[ $SOLO_REVISAR == 0 ]] && docker compose --profile zrok up -d zrok-jellyfin zrok-seerr && ok 'Tuneles de zrok en marcha (docker compose logs zrok-jellyfin)'
+fi
+
+# --- 9. Respaldo semanal (opcional) ---
+if [[ $SOLO_REVISAR == 0 && ! -s "$CONFIG/respaldo/destinos.conf" ]]; then
+  paso 'Respaldo'
+  echo '  Guarda listas, lo visto, pedidos y claves (y si queres la metadata o la biblioteca) cifrado, una vez por semana.'
+  echo '  Si venis de otro equipo con un respaldo: ./restaurar.sh --nuevo'
+  if si_no 'Configurar ahora el respaldo (carpeta, Google Drive u OneDrive)?'; then
+    ./respaldo.sh --configurar || aviso 'El respaldo quedo a medias: ./respaldo.sh --configurar'
+  else
+    aviso 'Sin respaldo semanal: ./respaldo.sh --configurar cuando quieras'
+  fi
 fi
 
 paso 'Listo'

@@ -208,15 +208,18 @@ Invoke-Salud
 if ($Modo -eq 'Completo' -and -not $SoloRevisar) {
   try { & (Join-Path $PSScriptRoot 'Reporte-Espacio.ps1') *>&1 | ForEach-Object { Log "$_" }; Add-Resultado 'Reporte de espacio' $true (Join-Path $cfg.Raiz 'Reporte-espacio.html') }
   catch { Add-Resultado 'Reporte de espacio' $false $_.Exception.Message }
-  # Respaldo del estado (listas, lo visto, pedidos, claves) en otro disco: con esto y el repositorio se rearma todo
-  if ($cfg.Respaldo.Carpeta) {
+  # Respaldo del estado (listas, lo visto, pedidos, claves): con esto y el repositorio se rearma todo.
+  # Si esta la tarea "Media - Respaldo" (Configurar-Respaldo.bat), el respaldo lo hace ella en su dia y hora.
+  # Si no, como antes: solo a Respaldo.Carpeta, sin cifrar.
+  if (Get-ScheduledTask -TaskName 'Media - Respaldo' -ErrorAction SilentlyContinue) { Log 'Respaldo: lo hace la tarea "Media - Respaldo"' }
+  elseif ($cfg.Respaldo.Carpeta) {
     try {
       & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Respaldo-Media.ps1') *>&1 | ForEach-Object { Log "$_" }
       Add-Resultado 'Respaldo' ($LASTEXITCODE -eq 0) $cfg.Respaldo.Carpeta
     }
     catch { Add-Resultado 'Respaldo' $false $_.Exception.Message }
   }
-  else { Log 'Respaldo: sin carpeta configurada (config.local.json, Respaldo.Carpeta)' 'WARN' }
+  else { Log 'Respaldo: sin configurar (Configurar-Respaldo.bat)' 'WARN' }
 }
 
 $fallas = @($resumen | Where-Object { -not $_.Ok })
