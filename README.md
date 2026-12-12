@@ -117,7 +117,8 @@ Después, doble clic en **`Instalar.bat`** y aceptá el UAC. El instalador:
 5. **Jellyfin y Seerr:** abre sus asistentes, espera a que los completes y termina de configurarlos, incluida la aceleración por hardware.
 6. **Red:** IP fija opcional, DNS de respaldo y reglas de firewall.
 7. **Tareas de mantenimiento, guardián de espacio y túneles de zrok** (si los elegiste).
-8. **Pasos adicionales** de `extras\` y chequeo de salud final.
+8. **Respaldo:** si venís de otra PC, restaura un respaldo; después ofrece configurar el respaldo semanal cifrado (otro disco, Google Drive, OneDrive o GitHub).
+9. **Pasos adicionales** de `extras\` y chequeo de salud final.
 
 Al terminar te muestra la lista de lo que queda de tu lado.
 
@@ -133,6 +134,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 | **Indexadores** en Prowlarr | Qué sitios usar es decisión y responsabilidad tuya |
 | Cuenta de OpenSubtitles.com en Bazarr | Es tu cuenta |
 | Usuarios de Jellyfin para cada persona de la casa | — |
+| Passphrase del respaldo e inicio de sesión en Google Drive u OneDrive | Son tuyas: la passphrase no queda escrita en ningún lado y la sesión la abrís en tu navegador |
 
 ## Uso diario
 
@@ -144,6 +146,8 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 | Ver el estado de todo | Icono del panel en la bandeja, o el acceso directo "Panel del servidor de medios" (lo crea `Instalar-Panel.bat`) |
 | Entrar al panel desde afuera (opcional) | `Acceso-Remoto.bat` (clave del panel y activación) y `tailscale serve --bg --https=8443 http://127.0.0.1:8098` (solo tu tailnet; o zrok con `Tunel-zrok.ps1 -Servicio Panel -Nombre <nombre> -ConClave`). Ver "Acceso desde afuera" en `docs/ARQUITECTURA.md` |
 | Sumar algo que bajé por fuera de Seerr | Pegalo en `<Raiz>\input` (se instala con `Instalar-Ingesta.bat`; ver `docs\INGESTA.md`) |
+| Respaldar, o ver el último respaldo | Tarjeta "Respaldo" del panel (botón *Respaldar ahora*). Se configura con `Configurar-Respaldo.bat`; ver [`docs/RESPALDO.md`](docs/RESPALDO.md) |
+| Volver atrás o mudarse a otra PC | `Restaurar-Media.bat` (o la fase `Restaurar` del instalador en la PC nueva) |
 | Liberar espacio | `Reporte-Espacio.bat`, después `Borrar-Candidatos.bat` |
 | Ordenar una biblioteca que ya tenías | `Reorganizar.bat` |
 | Actualizar los scripts después de un `git pull` | `Desplegar.bat` |
@@ -159,6 +163,7 @@ Se puede **volver a ejecutar** cuando quieras: cada paso revisa lo que ya está 
 ├── docker\                        Versión Docker para Linux, mini PC o NAS (ver docker\README.md)
 ├── docs\CONEXION.md               Conectarse: usuarios, Tailscale, apps, si no conecta
 ├── docs\ARQUITECTURA.md           Cómo funciona y por qué
+├── docs\RESPALDO.md               Respaldo cifrado, restauración y migración
 ├── docs\PROBLEMAS.md              Problemas conocidos y soluciones
 ├── docs\INGESTA.md                Carpeta input: sumar lo bajado por fuera de Seerr
 └── config.ejemplo.json            Ejemplo de la configuración local

@@ -101,7 +101,8 @@ Si el audio no está en español, Bazarr baja subtítulos con el perfil **"Latin
 | Tarea | Cuándo | Qué hace |
 |---|---|---|
 | Media - Arranque | 5 min después de iniciar Windows | Revisa servicios, tareas y contenedores, y levanta lo caído |
-| Media - Mantenimiento | Domingos 4:00 | Actualiza Jellyfin, Bazarr, qBittorrent (winget) y Seerr (imagen nueva), revisa todo, genera el reporte de espacio y hace el respaldo del estado |
+| Media - Mantenimiento | Domingos 4:00 | Actualiza Jellyfin, Bazarr, qBittorrent (winget) y Seerr (imagen nueva), revisa todo, y genera el reporte de espacio |
+| Media - Respaldo | Domingos 4:30 (configurable) | Respaldo cifrado del estado: ver "Respaldo: receta y estado" |
 | Media - Espacio libre | Siempre (revisa cada minuto) | Guardián de espacio: ver abajo |
 | Media - Nombres de capitulos | Todos los días 6:00 | A los capítulos que Jellyfin no encontró en TMDB (aparecen como "Episode #2.1" o con el nombre del archivo) les pone el título que tiene Sonarr y lo bloquea. Pasa con series, sobre todo anime, cuyas temporadas TMDB numera distinto que TVDB. Nombres-Episodios.ps1 -SoloMostrar muestra qué cambiaría |
 
@@ -136,22 +137,12 @@ Para rearmar el servidor en otra PC, o en una compu dedicada con la versión Doc
 | Qué | Dónde queda | Qué incluye |
 |---|---|---|
 | **Receta**: cómo se configura todo | Este repositorio (GitHub) | Puntajes de idioma, perfiles, custom formats, Bazarr, Jellyfin, panel, tareas. El instalador (Windows) o `docker/instalar.sh` la aplican |
-| **Estado**: lo que hay adentro | `Respaldo-Media.ps1`, domingos, en `Respaldo.Carpeta` | Listas de Radarr, Sonarr y Prowlarr; historial de Bazarr; usuarios de Jellyfin, lo visto y en qué minuto quedó cada cosa; pedidos de Seerr; `config.local.json` y `secretos\` |
+| **Estado**: lo que hay adentro | Tarea **Media - Respaldo** (`Respaldo-Media.ps1`), semanal, cifrado, en los destinos que elijas | Listas de Radarr, Sonarr y Prowlarr; Bazarr; usuarios de Jellyfin, lo visto y en qué minuto quedó cada cosa (y, si querés, la metadata); pedidos de Seerr; `config.local.json` y `secretos\` |
 
-- Configuración en `config.local.json` → `Respaldo`: `Carpeta` (vacía = no se hace; conviene **otro disco físico**) y `Semanas` (cuántas copias guarda, 8 por defecto).
-- Deja una carpeta por fecha, de unos 10 MB. Adentro hay claves: solo la pueden abrir SYSTEM, Administradores y quien la creó.
-- Las películas y series no se copian: con las listas, Radarr y Sonarr las vuelven a bajar.
-- A mano, como administrador: `powershell -ExecutionPolicy Bypass -File <Raiz>\Respaldo-Media.ps1`.
-
-Para restaurar, después de instalar en la PC nueva:
-
-| App | Cómo |
-|---|---|
-| Radarr, Sonarr, Prowlarr | System → Backup → Restore Backup, con el zip de cada una |
-| Bazarr | System → Backups → subir el zip y Restore |
-| Jellyfin | Panel de control → Copias de seguridad → Restaurar, con el zip `jellyfin-…` |
-| Seerr | `docker stop seerr`, `docker cp db seerr:/app/config/` y `docker cp settings.json seerr:/app/config/`, `docker start seerr` |
-| Esta instalación | `config.local.json` y `secretos\` a la carpeta del servidor (revisar rutas si cambian los discos) |
+- Se configura con `Configurar-Respaldo.bat`: alcance, día y hora, destinos (otro disco, carpeta de red, Google Drive, OneDrive, repositorio privado de GitHub) y una passphrase tuya. Fuera de la PC va siempre cifrado (rclone crypt).
+- Se restaura con `Restaurar-Media.bat`, también en otra PC o en Docker: reescribe las rutas si cambian los discos o el sistema.
+- Detalle, modelo de seguridad y cómo recuperar sin esta PC: [`RESPALDO.md`](RESPALDO.md).
+- Las instalaciones viejas con `Respaldo.Carpeta` siguen respaldando ahí desde el mantenimiento, sin cifrar, hasta que se corra `Configurar-Respaldo.bat`.
 
 ## Panel siempre activo
 

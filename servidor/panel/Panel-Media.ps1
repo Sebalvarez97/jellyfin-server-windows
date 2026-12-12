@@ -18,6 +18,7 @@
       espacio (disco y carpetas)            cada Panel.MinutosEspacio (30)
       reporte de candidatos                 cada Panel.MinutosReporte (60), con Reporte-Espacio.ps1
       ingesta                               cada 30 s (lee C:\ProgramData\MediaStack\ingesta-estado.json)
+      respaldo                              cada 60 s (lee C:\ProgramData\MediaStack\respaldo-estado.json)
   - Avisa con una notificacion de Windows si se cae un servicio o aparece una amenaza (Panel.Avisos).
   - Lo que necesita administrador (iniciar o reiniciar servicios y tareas, correr el mantenimiento)
     lo hace Panel-Accion.ps1, y Windows pide permiso (UAC) cada vez.
@@ -981,6 +982,44 @@ function Get-Ingesta {
   $r
 }
 
+# Respaldo: lo escribe Respaldo-Media.ps1 (tarea SYSTEM "Media - Respaldo"; sin secretos). La tarea le da a tu
+# usuario permiso de verla y arrancarla (Configurar-Respaldo.ps1), asi que "Respaldar ahora" no pide UAC.
+$ArchRespaldo = 'C:\ProgramData\MediaStack\respaldo-estado.json'
+$TareaRespaldo = 'Media - Respaldo'
+function Get-Respaldo {
+  $rc = $cfg.Respaldo
+  $r = [ordered]@{ generado = (Get-Date).ToString('s'); configurado = $false; tarea = $null; estado = $null; error = ''
+    alcance = $(if ($rc) { [string]$rc.Alcance } else { '' })
+    destinos = @(if ($rc) { $rc.Destinos | Where-Object { $_ } | ForEach-Object { [ordered]@{ nombre = [string]$_.Nombre; tipo = [string]$_.Tipo; copias = $_.Copias } } })
+    carpetaVieja = $(if ($rc) { [string]$rc.Carpeta } else { '' }) }
+  $t = Get-ScheduledTask -TaskName $TareaRespaldo -ErrorAction SilentlyContinue
+  if ($t) {
+    $r.configurado = $true
+    $i = Get-ScheduledTaskInfo -InputObject $t -ErrorAction SilentlyContinue
+    $r.tarea = [ordered]@{ estado = [string]$t.State
+      proximo = $(if ($i -and $i.NextRunTime) { $i.NextRunTime.ToString('s') } else { $null })
+      ultimaVez = $(if ($i -and $i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { $i.LastRunTime.ToString('s') } else { $null }) }
+  }
+  if (Test-Path -LiteralPath $ArchRespaldo) {
+    try {
+      $fs = New-Object IO.FileStream($ArchRespaldo, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+      $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $txt = $sr.ReadToEnd(); $sr.Close()
+      $r.estado = $txt | ConvertFrom-Json
+    }
+    catch { $r.error = "No se pudo leer el estado del respaldo: $($_.Exception.Message)" }
+  }
+  $r
+}
+function Start-Respaldo {
+  $t = Get-ScheduledTask -TaskName $TareaRespaldo -ErrorAction SilentlyContinue
+  if (-not $t) { return [ordered]@{ ok = $false; codigo = 'respaldo-sin-configurar' } }
+  if ([string]$t.State -eq 'Running') { return [ordered]@{ ok = $false; codigo = 'ocupado' } }
+  try { Start-ScheduledTask -InputObject $t -ErrorAction Stop }
+  catch { return [ordered]@{ ok = $false; codigo = 'respaldo-permiso'; mensaje = $_.Exception.Message } }
+  Log 'Respaldo: arrancado desde el panel'
+  [ordered]@{ ok = $true; mensaje = 'Respaldando: el resultado aparece en la tarjeta Respaldo cuando termine.' }
+}
+
 # Acciones sobre lo que la ingesta dejo en input\_revisar e input\_cuarentena. Llega solo el NOMBRE de la
 # entrada (nunca una ruta) y tiene que estar directamente dentro de esa carpeta, sin enlaces.
 # De la cuarentena nunca se abre nada: solo se muestra en el Explorador o se manda a la Papelera.
@@ -1259,6 +1298,12 @@ function Invoke-Accion($a) {
     'ingesta' {
       $r = Invoke-AccionIngesta ([string]$a.op) ([string]$a.zona) ([string]$a.nombre)
       Request-Tarea 'ingesta'
+      return $r
+    }
+    'respaldo' {
+      # Solo desde esta PC (no esta en $AccionesRemotas): arranca la tarea SYSTEM, sin parametros
+      $r = Start-Respaldo
+      Request-Tarea 'respaldo'
       return $r
     }
     'mantenimiento' {
@@ -1671,6 +1716,7 @@ function Invoke-Ruta($ctx, $sesion) {
 $Tareas = [ordered]@{
   estado      = @{ Worker = 'rapido'; Comando = 'Get-Estado';        Seg = 10; SegSinPagina = 60 }
   ingesta     = @{ Worker = 'rapido'; Comando = 'Get-Ingesta';       Seg = 30 }
+  respaldo    = @{ Worker = 'rapido'; Comando = 'Get-Respaldo';      Seg = 60 }
   salud       = @{ Worker = 'lento';  Comando = 'Get-Salud';         Seg = 60 * $MinSalud }
   amenazas    = @{ Worker = 'lento';  Comando = 'Get-Amenazas';      Seg = 60 * $MinSalud }
   diagnostico = @{ Worker = 'lento';  Comando = 'Get-Diagnostico';   Seg = 60 * $MinDiag }
@@ -1678,7 +1724,7 @@ $Tareas = [ordered]@{
   reporte     = @{ Worker = $null;    Comando = $null;               Seg = 60 * $MinReporte }
 }
 $ahora0 = Get-Date
-$demora = @{ estado = 0; ingesta = 1; salud = 3; amenazas = 6; diagnostico = 20; espacio = 45; reporte = 120 }
+$demora = @{ estado = 0; ingesta = 1; respaldo = 2; salud = 3; amenazas = 6; diagnostico = 20; espacio = 45; reporte = 120 }
 foreach ($k in @($Tareas.Keys)) {
   $t = $Tareas[$k]
   $t.Clave = $k; $t.Ultimo = $null; $t.Inicio = $null; $t.Corriendo = $false; $t.Pedido = $false; $t.Ms = $null; $t.Error = ''; $t.IdTrabajo = 0

@@ -29,7 +29,7 @@ $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIde
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Hay que ejecutarlo como administrador (usa Instalar.bat).' }
 Initialize-Log ('C:\ProgramData\MediaStack\logs\instalacion-{0:yyyyMMdd-HHmm}.log' -f (Get-Date))
 
-$todas = 'Preguntas', 'Apps', 'Carpetas', 'Desplegar', 'Arr', 'qBittorrent', 'Bazarr', 'Jellyfin', 'Seerr', 'Red', 'Proteger', 'Tareas', 'Zrok', 'Extras', 'Salud'
+$todas = 'Preguntas', 'Apps', 'Carpetas', 'Desplegar', 'Arr', 'qBittorrent', 'Bazarr', 'Jellyfin', 'Seerr', 'Red', 'Proteger', 'Tareas', 'Restaurar', 'Respaldo', 'Zrok', 'Extras', 'Salud'
 if (-not $Fases) { $Fases = $todas }
 function Fase([string]$n) { $n -in $Fases }
 
@@ -137,6 +137,22 @@ Invoke-Fase 'Tareas' {
   & (Join-Path $Raiz 'Instalar-Mantenimiento.ps1')
   # Guardian de espacio: detiene las descargas antes de que llenen el disco (LocalService)
   & (Join-Path $Raiz 'Instalar-EspacioLibre.ps1')
+}
+Invoke-Fase 'Restaurar' {
+  # Migracion o equipo nuevo: trae listas, lo visto, pedidos, usuarios y claves de un respaldo (Restaurar-Media.ps1)
+  if ($SoloRevisar) { Info '(revision) se ofreceria restaurar un respaldo de otro equipo'; return }
+  if (-not (Preguntar-SiNo 'Restaurar un respaldo de otro equipo o de antes de reinstalar?' $false)) { return }
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Raiz 'Restaurar-Media.ps1')
+  if ($LASTEXITCODE -ne 0) { Add-Pendiente 'Restaurar el respaldo (Restaurar-Media.bat): termino con fallas, ver arriba' }
+}
+Invoke-Fase 'Respaldo' {
+  # Respaldo semanal cifrado (Configurar-Respaldo.ps1: destinos, passphrase y tarea "Media - Respaldo")
+  if (Get-ScheduledTask -TaskName 'Media - Respaldo' -ErrorAction SilentlyContinue) { Ok 'Respaldo semanal configurado (Configurar-Respaldo.bat para cambiarlo)'; return }
+  if ($SoloRevisar) { Info '(revision) se ofreceria configurar el respaldo semanal'; return }
+  if (Preguntar-SiNo 'Configurar ahora el respaldo semanal (disco, Google Drive, OneDrive o GitHub; cifrado)?' $true) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Raiz 'Configurar-Respaldo.ps1')
+  }
+  if (-not (Get-ScheduledTask -TaskName 'Media - Respaldo' -ErrorAction SilentlyContinue)) { Add-Pendiente 'Configurar el respaldo semanal (Configurar-Respaldo.bat)' }
 }
 Invoke-Fase 'Zrok' {
   if (-not $cfg.Zrok.Habilitado) { Info 'zrok deshabilitado en la configuracion'; return }

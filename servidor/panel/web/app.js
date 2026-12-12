@@ -129,6 +129,8 @@ function modoRemoto() {
   $('main').prepend(h('p', { class: 'nota info', text: 'Estás entrando desde afuera: podés mirar todo y hacer lo que no pide permiso de administrador ni borra para siempre. Lo demás aparece desactivado y se hace desde la PC de casa.' }));
   const m = $('#btn-mantenimiento');
   m.disabled = true; m.title = TITULO_CASA + ' (pide permiso de administrador)';
+  const rb = $('#btn-respaldo');
+  rb.disabled = true; rb.title = TITULO_CASA;
   poner($('#caido > div'), h('h2', { text: 'Se perdió la conexión con el panel' }),
     h('p', { text: 'La PC puede estar apagada, sin sesión iniciada o sin internet. Probá recargar la página en un rato.' }));
 }
@@ -138,7 +140,7 @@ async function salirRemoto() {
 }
 
 // ---------- estado compartido ----------
-const datos = { estado: null, salud: null, diag: null, espacio: null, amenazas: null, ingesta: null };
+const datos = { estado: null, salud: null, diag: null, espacio: null, amenazas: null, ingesta: null, respaldo: null };
 const ocupados = new Set();          // botones con una accion en curso
 const seleccion = new Set();         // claves de candidatos tildados
 let verTodo = false;
@@ -200,7 +202,9 @@ const MENSAJES = {
   'no-es-amenaza': 'Ese torrent ya no figura como amenaza (puede que ya se haya quitado). Se recargó la lista.',
   'ingesta-no-esta': 'Ya no está en esa carpeta (quizás lo moviste a mano). La lista se actualiza en el próximo barrido de la ingesta.',
   'cancelado': 'Se canceló: no se borró nada.',
-  'solo-en-casa': 'Esto se hace solo desde la PC de casa (pide permiso de administrador o borra para siempre).'
+  'solo-en-casa': 'Esto se hace solo desde la PC de casa (pide permiso de administrador o borra para siempre).',
+  'respaldo-sin-configurar': 'El respaldo no está configurado: corré Configurar-Respaldo.bat en la carpeta del servidor.',
+  'respaldo-permiso': 'Windows no dejó arrancar la tarea "Media - Respaldo" con tu usuario: volvé a correr Configurar-Respaldo.bat.'
 };
 async function ejecutar(clave, cuerpo, titulo, { alTerminar, mostrarSalida = false } = {}) {
   ocupados.add(clave);
@@ -992,6 +996,7 @@ function renderResumen() {
   if (dg) { fallas += dg.chequeos.filter(c => c.estado === 'falla' || c.estado === 'error').length; avisos += dg.chequeos.filter(c => c.estado === 'aviso').length; }
   const ing = datos.ingesta && datos.ingesta.ok && datos.ingesta.datos;
   if (ing) { fallas += visiblesIng('cuarentena', arr(ing.cuarentena)).length; avisos += visiblesIng('revisar', arr(ing.revisar)).filter(r => !ignoradoIng(r)).length; }
+  avisos += avisosRespaldo().length;
   const p = $('#resumen');
   if (fallas) { p.className = 'pill pill-falla'; p.textContent = `${plural(fallas, 'problema', 'problemas')}${avisos ? ' · ' + plural(avisos, 'aviso', 'avisos') : ''}`; }
   else if (avisos) { p.className = 'pill pill-aviso'; p.textContent = `Funciona · ${plural(avisos, 'aviso', 'avisos')}`; }
@@ -1151,9 +1156,63 @@ function renderIngesta() {
     !cuar.length && !revTodas.length && !pend.length && !ult.length ? h('p', { class: 'vacio', text: 'Todavía no entró nada por la carpeta.' }) : null);
 }
 
+// ---------- respaldo: lo escribe Respaldo-Media.ps1 (tarea SYSTEM "Media - Respaldo") ----------
+const ALCANCE = { configuracion: 'configuración', datos: 'configuración + metadata', todo: 'todo, con películas y series' };
+const TIPO_DESTINO = { carpeta: 'carpeta', gdrive: 'Google Drive', onedrive: 'OneDrive', github: 'GitHub' };
+function avisosRespaldo() {
+  const g = datos.respaldo;
+  if (!g || !g.configurado) return g && !g.carpetaVieja ? ['sin configurar'] : [];
+  const e = g.estado || {}, u = e.ultimo, ok = e.ultimoOk;
+  const r = [];
+  if (u && !u.ok && !e.enCurso) r.push('el último respaldo tuvo fallas');
+  // Semanal: si el último bueno tiene más de 8 días, algo no está corriendo
+  if (!u && !ok) { if (!e.enCurso) r.push('todavía no corrió ningún respaldo'); }
+  else if (!ok || (Date.now() - new Date(ok.fin || ok.inicio).getTime()) > 8 * 864e5) r.push('sin un respaldo bueno en más de 8 días');
+  return r;
+}
+function renderRespaldo() {
+  const g = datos.respaldo;
+  if (!g) return;
+  const caja = $('#respaldo');
+  if (!g.configurado) {
+    poner(caja, h('div', { class: 'ing-cab' }, h('span', { class: 'pill pill-aviso', text: 'Sin configurar' })),
+      h('p', { class: 'tenue chico', text: g.carpetaVieja
+        ? `Hoy se copia solo a ${textoValor(g.carpetaVieja)} con el mantenimiento de los domingos. Para cifrarlo y subirlo a Google Drive, OneDrive o GitHub: Configurar-Respaldo.bat en la carpeta del servidor.`
+        : 'Corré Configurar-Respaldo.bat en la carpeta del servidor: elegís qué respaldar, a dónde (disco, red, Google Drive, OneDrive o GitHub) y la passphrase.' }));
+    $('#btn-respaldo').disabled = true;
+    return;
+  }
+  const e = g.estado || {}, u = e.ultimo, t = g.tarea || {};
+  const corriendo = e.enCurso || t.estado === 'Running';
+  const av = avisosRespaldo();
+  const [pill, txt] = corriendo ? ['pill-info', 'Respaldando…'] : !u ? ['pill-aviso', 'Nunca corrió'] : !u.ok ? ['pill-falla', 'Con fallas'] : av.length ? ['pill-aviso', 'Viejo'] : ['pill-ok', 'Al día'];
+  if (!cfg.remoto) $('#btn-respaldo').disabled = corriendo;
+  const partesMal = u ? arr(u.partes).filter(p => !p.Ok) : [];
+  poner(caja,
+    h('div', { class: 'ing-cab' },
+      h('span', { class: 'pill ' + pill, text: txt }),
+      h('span', { class: 'etiqueta', text: ALCANCE[g.alcance] || textoValor(g.alcance || 'configuración') }),
+      h('span', { class: 'tenue chico', text: [corriendo && e.desde ? `empezó ${haceCorto(e.desde)}` : null, t.proximo ? `próximo ${fechaHora(t.proximo)}` : null].filter(Boolean).join(' · ') })),
+    u ? h('p', { class: 'chico', text: `Último: ${fechaHora(u.fin || u.inicio)} (${hace(u.fin || u.inicio)}) · ${nf1.format(u.tamanoMB || 0)} MB${e.ultimoOk && e.ultimoOk !== u && !u.ok ? ` · último completo: ${fechaHora(e.ultimoOk.fin)}` : ''}` }) : null,
+    av.length && !corriendo ? h('p', { class: 'nota aviso', text: 'Atención: ' + av.join(' y ') + '.' }) : null,
+    u ? h('div', { class: 'lista' },
+      arr(u.destinos).map(d => itemIngesta(d.Ok ? 'ok' : 'falla', `${textoValor(d.Nombre)} · ${TIPO_DESTINO[d.Tipo] || textoValor(d.Tipo)}${d.Cifrado ? ' · cifrado' : ''}`, textoValor(d.Detalle), d.Ok ? 'subido' : 'falló')),
+      partesMal.map(p => itemIngesta('falla', textoValor(p.Que), textoValor(p.Detalle), 'no se respaldó'))) : null,
+    u && u.log ? h('p', { class: 'tenue chico' }, 'Log: ', h('code', { text: textoValor(u.log) })) : null);
+}
+async function respaldarAhora() {
+  const ok = await confirmar({
+    titulo: 'Respaldar ahora', boton: 'Respaldar',
+    cuerpo: h('div', {},
+      h('p', { text: 'Corre ya la tarea "Media - Respaldo": pide un backup a cada app, lo cifra y lo sube a cada destino. Seerr se detiene unos segundos para copiar su base.' }),
+      h('p', { class: 'tenue', text: 'Tarda unos minutos. El resultado aparece en esta tarjeta.' }))
+  });
+  if (ok) ejecutar('respaldo', { tipo: 'respaldo' }, 'Respaldo', { alTerminar: () => revisar('respaldo') });
+}
+
 // ---------- tiempo real: el panel revisa en segundo plano y la pagina pregunta que hay de nuevo ----------
 // Cada tarjeta muestra cuando se actualizo su dato y cuando toca la proxima revision.
-const TARJETAS = { servicios: 'estado', descargas: 'estado', salud: 'salud', amenazas: 'amenazas', diag: 'diagnostico', espacio: 'espacio', ingesta: 'ingesta' };
+const TARJETAS = { servicios: 'estado', descargas: 'estado', salud: 'salud', amenazas: 'amenazas', diag: 'diagnostico', espacio: 'espacio', ingesta: 'ingesta', respaldo: 'respaldo' };
 let version = 0, meta = null, sondeoOk = false, ultimoSondeo = 0;
 function cadaMin(m) { return m >= 60 && m % 60 === 0 ? (m === 60 ? '1 h' : `${m / 60} h`) : `${m} min`; }
 function haceCorto(iso) {
@@ -1234,6 +1293,7 @@ async function sondear() {
     datos.espacio = d.espacio; renderEspacio();
   }
   if (d.ingesta) { datos.ingesta = d.ingesta; renderIngesta(); renderAmenazas(); }
+  if (d.respaldo) { datos.respaldo = d.respaldo; renderRespaldo(); }
   if (Object.keys(d).length) renderResumen();
   renderMeta();
 }
@@ -1248,6 +1308,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   for (const b of document.querySelectorAll('[data-revisar]')) b.addEventListener('click', () => revisar(...b.dataset.revisar.split(',')));
   $('#btn-reporte').addEventListener('click', regenerar);
   $('#btn-mantenimiento').addEventListener('click', correrMantenimiento);
+  $('#btn-respaldo').addEventListener('click', respaldarAhora);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - ultimoSondeo > 3000) sondear(); });
   await cargarConfig();
   await sondear();
