@@ -176,6 +176,12 @@ foreach ($d in $destinos) {
   $base = "$($d.Nombre)-base"
   switch ($d.Tipo) {
     { $_ -in 'gdrive', 'onedrive' } {
+      # Una autorizacion cortada (Google bloqueo el acceso, se cerro el navegador) deja el remoto creado sin token
+      if ($remotos -contains $base -and -not "$((Get-SeccionRemoto $base).token)".Trim()) {
+        Ojo "$($d.Nombre): la conexion quedo sin autorizar de un intento anterior; se vuelve a pedir"
+        $null = Invoke-RcloneOk -Argumentos @('config', 'delete', $base) -ClaveConf $claveConf
+        $remotos = @($remotos | Where-Object { $_ -ne $base })
+      }
       if ($remotos -notcontains $base) {
         Write-Host "  $($d.Nombre): se abre el navegador para que autorices $(if ($d.Tipo -eq 'gdrive') { 'Google Drive' } else { 'OneDrive' }) (inicia sesion vos)." -ForegroundColor Yellow
         if ($d.Tipo -eq 'gdrive') { Write-Host '  Permiso pedido: drive.file (rclone solo ve lo que el mismo crea, no el resto de tu Drive).' }
@@ -195,7 +201,11 @@ foreach ($d in $destinos) {
         }
         # La salida (con el token) no se muestra; los avisos de rclone (el enlace, si el navegador no abre) si
         $r = Invoke-Rclone -Argumentos (@('config', 'create', $base, $tipoRc) + $extra) -Interactivo -CapturarSalida -ClaveConf $claveConf
-        if ($r.Codigo -ne 0 -or (Get-Remotos) -notcontains $base) { throw "No se pudo autorizar $($d.Nombre)" }
+        $ahora = Get-Remotos
+        if ($r.Codigo -ne 0 -or $ahora -notcontains $base -or -not "$((Get-SeccionRemoto $base).token)".Trim()) {
+          if ($ahora -contains $base) { $null = Invoke-RcloneOk -Argumentos @('config', 'delete', $base) -ClaveConf $claveConf }
+          throw "No se pudo autorizar $($d.Nombre)"
+        }
       }
       if ($remotos -notcontains $d.Nombre) { New-Crypt $d.Nombre "$($base):$($d.Ruta)/cifrado" }
     }

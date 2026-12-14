@@ -177,6 +177,11 @@ if [[ $MODO == configurar ]]; then
     [[ -z "$n" ]] && continue
     case "$t" in
       gdrive|onedrive)
+        # Una autorizacion cortada deja el remoto creado sin token: se borra y se vuelve a pedir
+        if grep -qx "$n-base:" <<<"$remotos" && ! rclone_ config show "$n-base" 2>/dev/null | grep -q '^token = {'; then
+          aviso "$n: la conexion quedo sin autorizar de un intento anterior; se vuelve a pedir"
+          rclone_ config delete "$n-base" >/dev/null; remotos=$(rclone_ listremotes 2>/dev/null || true)
+        fi
         if ! grep -qx "$n-base:" <<<"$remotos"; then
           echo "  $n:"; until conectar_nube "$n-base" "$t"; do :; done
         fi
