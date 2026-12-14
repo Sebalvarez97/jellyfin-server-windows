@@ -85,7 +85,12 @@ function Wait-UrlSimple([string]$url, [int]$seg = 120) {
 }
 # ===================== 1 y 2: traer el respaldo =====================
 New-Item -ItemType Directory -Force -Path $Bajar | Out-Null
-if ($esAdmin -and $Bajar -like "$($script:DirRespaldo)*") { Initialize-DirRespaldo }
+if ($esAdmin -and $Bajar -like "$($script:DirRespaldo)*") {
+  Initialize-DirRespaldo
+  # Docker Desktop lee las carpetas que se montan (-v) con el usuario SIN elevar, que no entra a respaldo\
+  # (solo SYSTEM y Administradores elevados). Esta subcarpeta la abre tambien quien restaura.
+  Set-AclPrivada $Bajar -ConUsuarioActual
+}
 
 function Get-RespaldoRemoto {
   $conf = $script:RcloneConf; $clave = $null; $temporal = $false; $remoto = $null
