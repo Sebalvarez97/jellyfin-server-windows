@@ -670,6 +670,15 @@ if ($Prueba -and -not $Conservar) {
   Bien 'Contenedores, volumenes y red mstest borrados'
 }
 Remove-Item -LiteralPath $work, $tmpObj -Recurse -Force -ErrorAction SilentlyContinue
+# El simulacro no necesita la copia bajada y descifrada (tiene claves); con -Carpeta la carpeta es del usuario
+if ($Prueba -and -not $Carpeta) {
+  if ($Conservar) { Write-Host "  El respaldo bajado quedo en $origen (tiene claves: borralo cuando termines de mirar)" }
+  else {
+    Remove-Item -LiteralPath $origen -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $origen) { Ojo "No pude borrar el respaldo bajado ($origen): tiene claves, borralo a mano" }
+    else { Bien "Respaldo bajado y descifrado borrado (queda solo el informe, $(Join-Path $Bajar 'ultimo-restaurar.json'))" }
+  }
+}
 if ($script:Avisos.Count) { Titulo 'Para revisar'; foreach ($t in $script:Avisos) { Write-Host "  - $t" } }
 if (-not $Carpeta -and -not $Prueba) { Write-Host "  El respaldo bajado quedo en $origen (tiene claves: borralo cuando confirmes que todo anda)" }
 if ($resultado.Values | Where-Object { $_ -ne 'restaurado' }) { exit 1 }

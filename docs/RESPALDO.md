@@ -127,10 +127,12 @@ Lo mismo para las rutas de Radarr, Sonarr y Seerr. Un respaldo de Windows se res
 ### Simulacro (sin tocar el servidor)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File <Raiz>\Restaurar-Media.ps1 -Prueba -Carpeta <respaldo descifrado>
+powershell -ExecutionPolicy Bypass -File <Raiz>\Restaurar-Media.ps1 -Desde gdrive -Prueba -Si
+# o con un respaldo ya bajado y descifrado:
+powershell -ExecutionPolicy Bypass -File <Raiz>\Restaurar-Media.ps1 -Prueba -Carpeta <carpeta aaaa-mm-dd>
 ```
 
-Restaura en contenedores Docker aparte (`mstest-*`, puertos 1xxxx solo en `127.0.0.1`), cuenta lo que quedó y los borra (`-Conservar` los deja para mirarlos). Sirve para comprobar que un respaldo se puede abrir y está completo.
+Restaura en contenedores Docker aparte (`mstest-*`, puertos 1xxxx solo en `127.0.0.1`), cuenta lo que quedó y los borra, junto con la copia bajada y descifrada (`-Conservar` deja todo para mirarlo). Queda solo el informe, `respaldo\restaurar\ultimo-restaurar.json`. Sirve para comprobar que un respaldo se puede abrir y está completo.
 
 ## Recuperar sin esta PC
 
