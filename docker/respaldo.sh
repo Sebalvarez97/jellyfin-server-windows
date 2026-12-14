@@ -265,7 +265,7 @@ while read -r n t c r <&3; do
   d=$(remoto_datos "$n" "$t")
   leeme "$t" > "$RESP/trabajo/LEEME.txt"
   det=''
-  if rclone_ copy "/respaldo/trabajo/$fecha" "$d/$fecha" --retries 5 --drive-use-trash=false --stats=0 \
+  if rclone_ sync "/respaldo/trabajo/$fecha" "$d/$fecha" --retries 5 --drive-use-trash=false --stats=0 \
      && { if [[ $t == carpeta-sin-cifrar ]]; then rclone_ check "/respaldo/trabajo/$fecha" "$d/$fecha" --one-way; else rclone_ cryptcheck "/respaldo/trabajo/$fecha" "$d/$fecha" --one-way; fi; } \
      && rclone_ copyto /respaldo/trabajo/LEEME.txt "$(remoto_base "$n" "$t" "$r")/LEEME.txt" --drive-use-trash=false; then
     viejas=$(rclone_ lsf --dirs-only "$d" | tr -d '\r/' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort -r | tail -n +"$((c + 1))" || true)

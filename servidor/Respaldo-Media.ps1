@@ -258,7 +258,7 @@ function Send-Github($d) {
   # GitHub no acepta archivos de mas de 100 MB: a GitHub va solo la configuracion (sin datos\)
   $grandes = @(Get-ChildItem -LiteralPath $trabajo -Recurse -File | Where-Object { $_.FullName -notlike "$trabajo\datos\*" -and $_.Length -gt 95MB })
   if ($grandes) { throw "archivos de mas de 95 MB: $($grandes.Name -join ', ')" }
-  $null = Invoke-RcloneOk -Argumentos (@('copy', $trabajo, "$($d.Nombre):$fecha", '--exclude', 'datos/**') + $opcRclone)
+  $null = Invoke-RcloneOk -Argumentos (@('sync', $trabajo, "$($d.Nombre):$fecha", '--exclude', 'datos/**') + $opcRclone)
   $null = Invoke-RcloneOk -Argumentos @('cryptcheck', $trabajo, "$($d.Nombre):$fecha", '--exclude', 'datos/**', '--one-way')
   foreach ($f in (Get-FechasRespaldo "$($d.Nombre):" | Select-Object -Skip $d.Copias)) { $null = Invoke-RcloneOk -Argumentos @('purge', "$($d.Nombre):$f") }
   Copy-Item -LiteralPath $leeme -Destination (Join-Path $repo 'LEEME.txt') -Force
@@ -318,7 +318,8 @@ if (-not $SinSubir) {
       }
       $datos = Get-RemotoDatos $d
       $dst = Join-Remoto $datos $fecha
-      $null = Invoke-RcloneOk -Argumentos (@('copy', $trabajo, $dst) + $opcRclone)
+      # sync: si ya habia un respaldo de hoy (se corrio dos veces), queda solo el nuevo
+      $null = Invoke-RcloneOk -Argumentos (@('sync', $trabajo, $dst) + $opcRclone)
       if ($d.Cifrar) { $null = Invoke-RcloneOk -Argumentos @('cryptcheck', $trabajo, $dst, '--one-way') }
       else { $null = Invoke-RcloneOk -Argumentos @('check', $trabajo, $dst, '--one-way') }
       $null = Invoke-RcloneOk -Argumentos (@('copyto', $leeme, (Join-Remoto (Get-RemotoBase $d) 'LEEME.txt')) + $opcRclone)
