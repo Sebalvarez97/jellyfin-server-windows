@@ -186,9 +186,31 @@ $Db = @{ radarr = 'radarr.db'; sonarr = 'sonarr.db'; prowlarr = 'prowlarr.db' }
 
 if ($Prueba) {
   if (-not $docker) { throw 'El simulacro necesita Docker' }
-  $Imagen = @{ radarr = 'lscr.io/linuxserver/radarr:6.4.4'; sonarr = 'lscr.io/linuxserver/sonarr:4.0.20'; prowlarr = 'lscr.io/linuxserver/prowlarr:2.7.0'
-    bazarr = 'lscr.io/linuxserver/bazarr:1.6.2'; jellyfin = 'jellyfin/jellyfin:12.4'; seerr = $cfg.Seerr.Imagen
+  # Cada app en la version que hizo el respaldo: una version mas vieja no abre la base de una mas nueva (Bazarr
+  # 1.6.2 con un respaldo de 1.6.3 se reinicia sin parar). Si esa etiqueta no esta en el registro, la ultima.
+  function Get-ImagenPrueba([string]$repo, [string[]]$tags) {
+    foreach ($t in $tags) { if ($t) { $null = Invoke-Docker manifest inspect "$($repo):$t"; if (-not $script:CodigoDocker) { return "$($repo):$t" } } }
+    "$($repo):latest"
   }
+  $Imagen = @{ seerr = $cfg.Seerr.Imagen }
+  foreach ($app in 'radarr', 'sonarr', 'prowlarr', 'bazarr') {
+    $z = Get-ChildItem -LiteralPath $origen -Filter "$app-*.zip" | Sort-Object Name -Descending | Select-Object -First 1
+    $v = $(if ($z -and $z.Name -match '_v(\d+\.\d+\.\d+)') { $Matches[1] } else { $null })
+    $Imagen[$app] = Get-ImagenPrueba "lscr.io/linuxserver/$app" @($v)
+  }
+  $vJ = $null
+  $zJ = Get-ChildItem -LiteralPath $origen -Filter 'jellyfin-*.zip' | Sort-Object Name -Descending | Select-Object -First 1
+  if ($zJ) {
+    $z = [IO.Compression.ZipFile]::OpenRead($zJ.FullName)
+    try {
+      $e = $z.Entries | Where-Object FullName -eq 'manifest.json' | Select-Object -First 1
+      if ($e) { $sr = New-Object IO.StreamReader($e.Open()); try { $vJ = [string]($sr.ReadToEnd() | ConvertFrom-Json).ServerVersion } finally { $sr.Dispose() } }
+    }
+    finally { $z.Dispose() }
+  }
+  $tJ = @(); if ($vJ -match '^(\d+)\.(\d+)\.(\d+)') { $tJ = @("$($Matches[1]).$($Matches[2]).$($Matches[3])", "$($Matches[1]).$($Matches[2])") }
+  $Imagen.jellyfin = Get-ImagenPrueba 'jellyfin/jellyfin' $tJ
+  Write-Host "  Imagenes: $((('radarr', 'sonarr', 'prowlarr', 'bazarr', 'jellyfin') | ForEach-Object { $Imagen[$_] -replace '^.*/' }) -join ', ')"
   $PuertoPrueba = @{ radarr = 17878; sonarr = 18989; prowlarr = 19696; bazarr = 16767; jellyfin = 18096; seerr = 15055 }
   $obj = [pscustomobject]@{
     Tipo = 'docker'; Plataforma = 'linux'
