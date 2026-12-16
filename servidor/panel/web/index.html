@@ -32,7 +32,10 @@
     <section class="tarjeta">
       <header class="tarjeta-cab">
         <div><h2>Servicios</h2><p class="tenue">Si algo está caído, arrancalo o reinicialo desde acá.</p><p class="meta" data-tarea="estado"></p></div>
-        <button class="btn btn-chico" data-revisar="estado">Revisar ahora</button>
+        <div class="acciones">
+          <button class="btn btn-chico" data-revisar="estado">Revisar ahora</button>
+          <button id="btn-canales" class="btn btn-chico" title="Jellyfin vuelve a leer los canales y la guía de TV en vivo (no pide permiso de administrador)">Actualizar canales de TV</button>
+        </div>
       </header>
       <div id="servicios" class="cuerpo"><p class="cargando">Leyendo servicios…</p></div>
     </section>

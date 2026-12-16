@@ -1343,6 +1343,15 @@ function Invoke-Accion($a) {
       return Start-Trabajo 'borrar' "Borrar $n elemento(s)" ("& '{0}' -Confirmado" -f (Join-Path $Raiz 'Borrar-Candidatos.ps1'))
     }
     'reporte' { return Start-Reporte 'Regenerar la lista de candidatos' }
+    'tv-canales' {
+      # Lanza la tarea de Jellyfin "Refresh Guide": relee la lista M3U y la guia XMLTV de Dispatcharr
+      $t = @(Api jellyfin 'ScheduledTasks') | Where-Object { $_.Key -eq 'RefreshGuide' } | Select-Object -First 1
+      if (-not $t) { throw 'Jellyfin no tiene la tarea de la guia de TV en vivo' }
+      if ([string]$t.State -ne 'Idle') { return [ordered]@{ ok = $true; mensaje = (T 'Ya se est\u00e1 actualizando: termina en unos minutos.') } }
+      $null = Api jellyfin "ScheduledTasks/Running/$($t.Id)" 'POST'
+      Log 'TV en vivo: actualizacion de canales y guia lanzada'
+      return [ordered]@{ ok = $true; mensaje = (T 'Jellyfin est\u00e1 releyendo los canales y la gu\u00eda de Dispatcharr. Tarda unos 5 minutos.') }
+    }
   }
   throw "Accion desconocida: $($a.tipo)"
 }
@@ -1427,7 +1436,7 @@ $ArchSesionesRemotas = Join-Path $DirEstado 'remoto-sesiones.json'   # lo escrib
 $CookieRemota = '__Host-panel'      # __Host-: el navegador la exige Secure, sin dominio y en "/"
 $DiasSesion = 30
 $IntentosAntesDeBloqueo = 5
-$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar', 'ingesta:ignorar', 'ingesta:dejar-de-ignorar', 'zrok-interruptor')
+$AccionesRemotas = @('contenedor', 'amenaza-quitar', 'indexador', 'reporte', 'ingesta:motivo', 'ingesta:reintentar', 'ingesta:borrar', 'ingesta:ignorar', 'ingesta:dejar-de-ignorar', 'zrok-interruptor', 'tv-canales')
 $Remoto = @{ Clave = $null; ClaveFecha = [datetime]::MinValue; Generacion = 0; Sesiones = @{}; Fallos = 0; Bloqueos = 0; BloqueadoHasta = [datetime]::MinValue }
 
 function Test-AccionRemota($a) {

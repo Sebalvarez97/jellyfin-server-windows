@@ -888,6 +888,15 @@ async function correrMantenimiento() {
   });
   if (ok) ejecutar('mantenimiento', { tipo: 'mantenimiento' }, 'Mantenimiento: revisar y reparar', { alTerminar: () => revisar('estado', 'salud', 'diagnostico') });
 }
+async function actualizarCanales() {
+  const ok = await confirmar({
+    titulo: 'Actualizar los canales de TV en vivo', boton: 'Actualizar',
+    cuerpo: h('div', {},
+      h('p', { text: 'Jellyfin vuelve a leer la lista de canales y la guía que arma Dispatcharr (la tarea "Refresh Guide", que sola corre una vez por día). Tarda unos 5 minutos; mientras tanto la TV en vivo sigue andando.' }),
+      h('p', { class: 'tenue', text: 'Si recién cambiaste canales en Dispatcharr, esperá un minuto antes: Dispatcharr guarda la lista armada un ratito.' }))
+  });
+  if (ok) ejecutar('canales', { tipo: 'tv-canales' }, 'Canales de TV en vivo');
+}
 async function regenerar() {
   const ok = await confirmar({
     titulo: 'Regenerar la lista de candidatos', boton: 'Regenerar',
@@ -1307,6 +1316,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#btn-actualizar').addEventListener('click', () => revisar('estado', 'ingesta', 'salud', 'amenazas', 'diagnostico', 'espacio'));
   for (const b of document.querySelectorAll('[data-revisar]')) b.addEventListener('click', () => revisar(...b.dataset.revisar.split(',')));
   $('#btn-reporte').addEventListener('click', regenerar);
+  $('#btn-canales').addEventListener('click', actualizarCanales);
   $('#btn-mantenimiento').addEventListener('click', correrMantenimiento);
   $('#btn-respaldo').addEventListener('click', respaldarAhora);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - ultimoSondeo > 3000) sondear(); });
